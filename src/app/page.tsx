@@ -100,6 +100,8 @@ export default function HomePage() {
     }
 
     queueMicrotask(() => {
+      setIsPreparing(false);
+      setPreparationStep('');
       if (savedKey) {
         setGeminiApiKey(savedKey);
       }
@@ -115,6 +117,11 @@ export default function HomePage() {
         }
       }
     });
+
+    return () => {
+      setIsPreparing(false);
+      setPreparationStep('');
+    };
   }, []);
 
   const weaknessProfile = React.useMemo(
@@ -277,6 +284,7 @@ export default function HomePage() {
           : 'Failed to initialize boardroom. Please verify your Gemini API key.'
       );
       setIsPreparing(false);
+      setPreparationStep('');
     }
   };
 

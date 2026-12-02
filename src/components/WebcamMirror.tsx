@@ -117,12 +117,10 @@ export function WebcamMirror({
   useEffect(() => {
     if (!isInterviewActive || !isCameraActive || hasPermission !== true) return;
 
-    // Initial capture at 5 seconds
     const initialTimer = setTimeout(() => {
       captureSnapshot();
     }, 5000);
 
-    // Periodic capture every 40 seconds
     const interval = setInterval(() => {
       captureSnapshot();
     }, 40000);
@@ -141,21 +139,22 @@ export function WebcamMirror({
     }
   };
 
-  const candidateInitials = candidateName
-    .split(' ')
-    .filter(Boolean)
-    .map((part) => part[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase() || 'ME';
+  const candidateInitials =
+    candidateName
+      .split(' ')
+      .filter(Boolean)
+      .map((part) => part[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() || 'ME';
 
   return (
     <div
-      className={`relative rounded-xl overflow-hidden bg-zinc-900 border border-white/15 shadow-xl z-20 group ${
+      className={`relative rounded-2xl overflow-hidden bg-[#F4F4F5] border border-[#E4E4E7] shadow-sm z-20 group ${
         className || 'w-48 md:w-64 aspect-video'
       }`}
     >
-      {/* Live Video Feed or Monochrome Initials Placeholder */}
+      {/* Live Video Feed or Daylight Initials Placeholder */}
       {isCameraActive && hasPermission !== false ? (
         <video
           ref={videoRef}
@@ -165,56 +164,55 @@ export function WebcamMirror({
           className="w-full h-full object-cover transform -scale-x-100"
         />
       ) : (
-        <div className="w-full h-full flex flex-col items-center justify-center bg-zinc-900 text-zinc-400 select-none">
-          <div className="w-12 h-12 rounded-full bg-zinc-800 border border-white/10 flex items-center justify-center text-sm font-medium text-zinc-200">
+        <div className="w-full h-full flex flex-col items-center justify-center bg-[#F4F4F5] text-[#52525B] select-none">
+          <div className="w-12 h-12 rounded-2xl bg-white border border-[#E4E4E7] flex items-center justify-center text-sm font-display font-bold text-[#18181B] shadow-2xs">
             {candidateInitials}
           </div>
-          <span className="text-[10px] text-zinc-500 mt-1">
+          <span className="text-[10px] text-[#71717A] mt-1.5 font-medium">
             {hasPermission === false ? 'Camera blocked' : 'Camera off'}
           </span>
         </div>
       )}
 
-      {/* Top-Right: Snapshot & Camera Controls (visible on hover) */}
+      {/* Top-Right: Snapshot & Camera Controls */}
       <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
         {snapshots.length > 0 && (
           <div
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-black/60 backdrop-blur-md text-[10px] font-mono text-zinc-300 border border-white/10"
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-white/90 backdrop-blur-md text-[10px] font-mono text-[#18181B] border border-[#E4E4E7] shadow-2xs"
             title={`${snapshots.length} posture snapshots recorded`}
           >
-            <Camera className="w-3 h-3 text-zinc-400" strokeWidth={1.5} />
+            <Camera className="w-3 h-3 text-[#4F46E5]" strokeWidth={1.75} />
             <span>{snapshots.length}</span>
           </div>
         )}
         <button
           type="button"
           onClick={handleToggle}
-          className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-md bg-black/60 hover:bg-black/80 backdrop-blur-md text-zinc-300 hover:text-white border border-white/10"
+          className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-lg bg-white/90 hover:bg-white backdrop-blur-md text-[#52525B] hover:text-[#18181B] border border-[#E4E4E7] shadow-2xs cursor-pointer"
           title={isCameraActive ? 'Turn off camera' : 'Turn on camera'}
         >
           {isCameraActive ? (
-            <Camera className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <Camera className="w-3.5 h-3.5" strokeWidth={1.75} />
           ) : (
-            <CameraOff className="w-3.5 h-3.5 text-red-400" strokeWidth={1.5} />
+            <CameraOff className="w-3.5 h-3.5 text-[#E11D48]" strokeWidth={1.75} />
           )}
         </button>
       </div>
 
-      {/* Bottom-Left: Google Meet PiP Nameplate */}
-      <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md border border-white/10 flex items-center gap-1.5 max-w-[calc(100%-16px)] z-10">
-        {/* Mic Status Indicator */}
+      {/* Bottom-Left: Self-View Nameplate */}
+      <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded-xl bg-white/90 backdrop-blur-md border border-[#E4E4E7] flex items-center gap-1.5 max-w-[calc(100%-16px)] z-10 shadow-2xs">
         {isMicMuted ? (
-          <MicOff className="w-3 h-3 text-red-400 shrink-0" strokeWidth={1.5} />
+          <MicOff className="w-3 h-3 text-[#E11D48] shrink-0" strokeWidth={1.75} />
         ) : (
           <span
-            className="w-1.5 h-1.5 rounded-full bg-white shrink-0 transition-transform duration-75"
+            className="w-1.5 h-1.5 rounded-full bg-[#4F46E5] shrink-0 transition-transform duration-75"
             style={{
               transform: `scale(${1 + Math.min(1.2, candidateAudioLevel * 2)})`,
-              opacity: candidateAudioLevel > 0.05 ? 1 : 0.4,
+              opacity: candidateAudioLevel > 0.05 ? 1 : 0.45,
             }}
           />
         )}
-        <span className="text-xs font-medium text-zinc-100 truncate">
+        <span className="text-xs font-semibold text-[#18181B] truncate">
           You · {candidateName}
         </span>
       </div>

@@ -6,8 +6,11 @@
  * so candidate practice sessions simulate authentic multi-round IBPS / SBI PO interviews.
  */
 
+import { EvaluationReport, PanelSeatId, PastAttemptSummary } from './types';
+
 export const STORAGE_KEY_PAST_QUESTIONS = 'merit_past_questions';
 export const STORAGE_KEY_ROUND_COUNT = 'merit_round_count';
+export const STORAGE_KEY_ATTEMPT_HISTORY = 'merit_attempt_history';
 
 export interface QuestionHistory {
   roundCount: number;
@@ -137,4 +140,182 @@ export function pickSessionAngles(roundIndex: number = 1): SeatAngles {
   const seat4 = SEAT_4_ROTATION_POOL[safeIndex % SEAT_4_ROTATION_POOL.length];
 
   return { seat1, seat2, seat3, seat4 };
+}
+
+export function getAttemptHistory(): PastAttemptSummary[] {
+  if (typeof window === 'undefined') return [];
+
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_ATTEMPT_HISTORY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.id === 'string' && typeof item.overallScore === 'number')
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  } catch (err) {
+    console.warn('Error reading attempt history from localStorage:', err);
+    return [];
+  }
+}
+
+export function saveAttemptToHistory(attempt: PastAttemptSummary): PastAttemptSummary[] {
+  if (typeof window === 'undefined') return [];
+
+  try {
+    const existing = getAttemptHistory().filter((item) => item.id !== attempt.id);
+    const updated = [attempt, ...existing]
+      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+      .slice(0, 12);
+
+    localStorage.setItem(STORAGE_KEY_ATTEMPT_HISTORY, JSON.stringify(updated));
+    return updated;
+  } catch (err) {
+    console.warn('Error saving attempt history to localStorage:', err);
+    return [];
+  }
+}
+
+export function clearAttemptHistory(): void {
+  if (typeof window === 'undefined') return;
+
+  try {
+    localStorage.removeItem(STORAGE_KEY_ATTEMPT_HISTORY);
+  } catch (err) {
+    console.warn('Error clearing attempt history:', err);
+  }
+}
+
+export interface WeakCategoryInsight {
+  key: keyof EvaluationReport['categoryScores'];
+  label: string;
+  avgPct: number;
+  recommendedSeat: PanelSeatId;
+}
+
+export interface WeaknessProfile {
+  weakCategories: WeakCategoryInsight[];
+  recentBluffs: string[];
+  recommendedDrillSeat: PanelSeatId | null;
+  summaryLines: string[];
+}
+
+const CATEGORY_METADATA: Array<{
+  key: keyof EvaluationReport['categoryScores'];
+  label: string;
+  max: number;
+  recommendedSeat: PanelSeatId;
+  drillAdvice: string;
+}> = [
+  {
+    key: 'bankingAwareness',
+    label: 'Banking Awareness',
+    max: 30,
+    recommendedSeat: 2,
+    drillAdvice: 'drill RBI policy mechanisms, PSL norms, and current banking developments.',
+  },
+  {
+    key: 'personalProfileConviction',
+    label: 'Profile & Degree Conviction',
+    max: 25,
+    recommendedSeat: 1,
+    drillAdvice: 'sharpen career rationale, stream-to-banking linkage, and hometown knowledge.',
+  },
+  {
+    key: 'situationalOfficerQualities',
+    label: 'Situational Officer Qualities',
+    max: 20,
+    recommendedSeat: 4,
+    drillAdvice: 'practice calm branch crisis handling, ethical refusals, and rural Hindi communication.',
+  },
+  {
+    key: 'honestyAntiBluff',
+    label: 'Honesty & Anti-Bluff Integrity',
+    max: 15,
+    recommendedSeat: 2,
+    drillAdvice: 'avoid guessing unknown figures; admit gaps gracefully instead of bluffing.',
+  },
+  {
+    key: 'communicationAndBodyLanguage',
+    label: 'Communication & Composure',
+    max: 10,
+    recommendedSeat: 1,
+    drillAdvice: 'deliver crisp, structured spoken answers with steady posture and pacing.',
+  },
+];
+
+export function deriveWeaknessProfile(attempts: PastAttemptSummary[]): WeaknessProfile {
+  if (!attempts || attempts.length === 0) {
+    return {
+      weakCategories: [],
+      recentBluffs: [],
+      recommendedDrillSeat: null,
+      summaryLines: [],
+    };
+  }
+
+  const recent = attempts.slice(0, 5);
+  const weakCategories: WeakCategoryInsight[] = [];
+
+  for (const meta of CATEGORY_METADATA) {
+    const samples: number[] = [];
+    for (const attempt of recent) {
+      const catReport = attempt.report?.categoryScores?.[meta.key];
+      if (catReport?.notApplicable) continue;
+      const score = catReport ? catReport.score : attempt.categoryScores?.[meta.key];
+      if (typeof score === 'number' && Number.isFinite(score)) {
+        samples.push((score / meta.max) * 100);
+      }
+    }
+
+    if (samples.length > 0) {
+      const avgPct = Math.round(samples.reduce((sum, val) => sum + val, 0) / samples.length);
+      if (avgPct < 65) {
+        weakCategories.push({
+          key: meta.key,
+          label: meta.label,
+          avgPct,
+          recommendedSeat: meta.recommendedSeat,
+        });
+      }
+    }
+  }
+
+  weakCategories.sort((a, b) => a.avgPct - b.avgPct);
+
+  const bluffSet = new Set<string>();
+  const recentBluffs: string[] = [];
+  for (const attempt of recent) {
+    const bluffs = [
+      ...(attempt.bluffsDetected || []),
+      ...(attempt.report?.categoryScores?.honestyAntiBluff?.bluffsDetected || []),
+    ];
+    for (const b of bluffs) {
+      const trimmed = (b || '').trim();
+      if (trimmed && !bluffSet.has(trimmed.toLowerCase())) {
+        bluffSet.add(trimmed.toLowerCase());
+        recentBluffs.push(trimmed);
+        if (recentBluffs.length >= 4) break;
+      }
+    }
+    if (recentBluffs.length >= 4) break;
+  }
+
+  const summaryLines: string[] = [];
+  for (const weak of weakCategories.slice(0, 3)) {
+    const meta = CATEGORY_METADATA.find((m) => m.key === weak.key);
+    summaryLines.push(
+      `${weak.label} averaged ${weak.avgPct}% — ${meta?.drillAdvice || 'focus on stronger accuracy.'}`
+    );
+  }
+  if (recentBluffs.length > 0 && summaryLines.length < 4) {
+    summaryLines.push(`Recent factual slips/bluffs to cross-check: ${recentBluffs.slice(0, 2).join('; ')}.`);
+  }
+
+  return {
+    weakCategories,
+    recentBluffs,
+    recommendedDrillSeat: weakCategories[0]?.recommendedSeat || null,
+    summaryLines,
+  };
 }

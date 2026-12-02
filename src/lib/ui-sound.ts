@@ -6,6 +6,30 @@
  * All calls are fully wrapped in try/catch to be SSR-safe and non-throwing under any browser audio policy.
  */
 
+const STORAGE_KEY_SOUND_MUTED = 'merit_ui_sound_muted';
+
+export function isUiSoundMuted(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(STORAGE_KEY_SOUND_MUTED) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setUiSoundMuted(muted: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (muted) {
+      localStorage.setItem(STORAGE_KEY_SOUND_MUTED, 'true');
+    } else {
+      localStorage.removeItem(STORAGE_KEY_SOUND_MUTED);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 let sharedAudioCtx: AudioContext | null = null;
 
 function getAudioContext(): AudioContext | null {
@@ -34,6 +58,7 @@ function getAudioContext(): AudioContext | null {
  * Played when candidate connects and enters the boardroom.
  */
 export function playJoinChime(): void {
+  if (isUiSoundMuted()) return;
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -71,6 +96,7 @@ export function playJoinChime(): void {
  * Played when the microphone passes from one panelist seat to the next.
  */
 export function playHandoffTick(): void {
+  if (isUiSoundMuted()) return;
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -102,6 +128,7 @@ export function playHandoffTick(): void {
  * Played when the candidate presses [Space] or clicks "Done speaking".
  */
 export function playDoneSpeakingPop(): void {
+  if (isUiSoundMuted()) return;
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -133,6 +160,7 @@ export function playDoneSpeakingPop(): void {
  * Played on toggling mic or camera.
  */
 export function playToggleClick(active: boolean): void {
+  if (isUiSoundMuted()) return;
   try {
     const ctx = getAudioContext();
     if (!ctx) return;

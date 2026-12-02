@@ -10,45 +10,69 @@ export const PANELISTS: PanelistConfig[] = [
   {
     seat: 1,
     name: 'Shri R.K. Deshmukh',
+    shortName: 'Deshmukh',
     title: 'Chairman of the Interview Board (Retd. CMD, Public Sector Bank)',
+    shortRole: 'Chairman',
     roleFocus: 'Welcome, Personal Background, Career Motivation & Graduation Stream Transition',
     age: 62,
     voiceName: 'Charon',
     avatarInitials: 'RD',
-    accentColor: '#1e3a8a', // Deep Navy
+    avatarSrc: '/panelists/seat-1.jpg',
+    greetingQuote: '"Namaste! Why banking?"',
+    accentColor: '#4F46E5',
+    tileBg: '#EEF2FF',
+    tileBorder: '#C7D2FE',
     bio: 'Distinguished career spanning 38 years in public sector banking across India. Warm yet deeply discerning board chairman who values authenticity, composure, and a clear sense of purpose.',
   },
   {
     seat: 2,
     name: 'Shri S. Narayanan',
+    shortName: 'Narayanan',
     title: 'RBI Nominee & Banking Operations Expert',
+    shortRole: 'RBI Nominee',
     roleFocus: 'Monetary Policy, Core Banking Norms, NPA Resolution & Priority Sector Lending',
     age: 56,
     voiceName: 'Fenrir',
     avatarInitials: 'SN',
-    accentColor: '#0f766e', // Teal Slate
+    avatarSrc: '/panelists/seat-2.jpg',
+    greetingQuote: '"Current Repo rate?"',
+    accentColor: '#0D9488',
+    tileBg: '#ECFDF5',
+    tileBorder: '#A7F3D0',
     bio: 'Senior central banking regulator with an eagle eye for technical precision. Tests whether candidates truly understand financial mechanisms like Repo, CRR, CASA, and SARFAESI beyond rote memorization.',
   },
   {
     seat: 3,
     name: 'Dr. Kavita Verma',
+    shortName: 'Dr. Kavita',
     title: 'Economist & Academic Nominee (Professor of Banking & Economics)',
+    shortRole: 'Economist',
     roleFocus: 'Macroeconomics, Union Budget, Inflation Dynamics & Degree Domain Linkages',
     age: 49,
     voiceName: 'Kore',
     avatarInitials: 'KV',
-    accentColor: '#7c2d12', // Warm Amber / Brick
+    avatarSrc: '/panelists/seat-3.jpg',
+    greetingQuote: '"Link your degree!"',
+    accentColor: '#E11D48',
+    tileBg: '#FFF1F2',
+    tileBorder: '#FECDD3',
     bio: 'Renowned academician and government advisory committee member. Probes how candidates apply their collegiate degree (engineering, commerce, humanities) to economic reality and national development.',
   },
   {
     seat: 4,
     name: 'Shri Rajeshwar Rao',
+    shortName: 'Rajeshwar',
     title: 'Chief General Manager (HR & Rural Banking Operations)',
+    shortRole: 'CGM HR',
     roleFocus: 'Situational Judgment, Branch Crises, Ethics & Grassroots Hindi/Regional Readiness',
     age: 58,
     voiceName: 'Puck',
     avatarInitials: 'RR',
-    accentColor: '#14532d', // Forest Emerald
+    avatarSrc: '/panelists/seat-4.jpg',
+    greetingQuote: '"Rural branch crisis?"',
+    accentColor: '#D97706',
+    tileBg: '#FEFCE8',
+    tileBorder: '#FDE68A',
     bio: 'Ground-level veteran who rose from Probationary Officer to CGM. Specializes in testing stress tolerance, emotional intelligence, customer dispute de-escalation, and readiness for remote rural branch postings.',
   },
 ];
@@ -60,6 +84,13 @@ export const PANELISTS_BY_SEAT: Record<PanelSeatId, PanelistConfig> = {
   4: PANELISTS[3],
 };
 
+export function getQuestionQuotaForProfile(profile: CandidateProfile): number {
+  if (profile.drillSeat) {
+    return profile.sessionMode === 'quick' ? 3 : 4;
+  }
+  return profile.sessionMode === 'quick' ? 2 : 3;
+}
+
 /**
  * Builds a hyper-realistic, role-specific system prompt for the specified interview board member.
  */
@@ -70,8 +101,9 @@ export function buildPanelistSystemPrompt(
   transcriptSoFar: TranscriptEntry[]
 ): string {
   const panelist = PANELISTS_BY_SEAT[seat];
-  const questionQuota = profile.sessionMode === 'quick' ? 2 : 3;
-  const isFinalPanelist = seat === 4;
+  const questionQuota = getQuestionQuotaForProfile(profile);
+  const isDrillMode = Boolean(profile.drillSeat);
+  const isFinalPanelist = seat === 4 || isDrillMode;
   const nextPanelist = !isFinalPanelist ? PANELISTS_BY_SEAT[(seat + 1) as PanelSeatId] : null;
 
   const assignedAngle =
@@ -85,6 +117,64 @@ export function buildPanelistSystemPrompt(
           .map((q, idx) => `${idx + 1}. ${q}`)
           .join('\n')}\n`
       : '';
+
+  const liveRates = dossier.liveRbiRates;
+  const liveRatesBlock = liveRates
+    ? `Repo ${liveRates.repoRate}, SDF ${liveRates.sdfRate}, MSF ${liveRates.msfRate}, Bank Rate ${liveRates.bankRate}, CRR ${liveRates.crr}, SLR ${liveRates.slr}${liveRates.mpcStance ? `, MPC Stance: ${liveRates.mpcStance}` : ''} (As of: ${liveRates.asOf})`
+    : dossier.rbiQuickRef;
+
+  const includeCurrentAffairs = profile.includeCurrentAffairs !== false;
+  const allAffairs = Array.isArray(dossier.currentAffairs) ? dossier.currentAffairs : [];
+  const seatAffairs = allAffairs.filter((c) => c.targetSeat === seat);
+  const effectiveAffairs =
+    seatAffairs.length > 0
+      ? seatAffairs
+      : seat === 2 || seat === 3
+      ? allAffairs.slice(0, 1)
+      : [];
+
+  const currentAffairsBlock =
+    includeCurrentAffairs && effectiveAffairs.length > 0
+      ? `\n### VERIFIED CURRENT AFFAIRS BRIEFS FOR YOUR SEAT (Seat ${seat}):\n${effectiveAffairs
+          .map(
+            (c, i) =>
+              `${i + 1}. [${c.dateWindow}] ${c.headline}\n   - Verified Facts: ${c.verifiedFacts.join(' | ')}\n   - Suggested Question Hook: ${c.questionHook}`
+          )
+          .join('\n')}\n${
+          seat === 2 || seat === 3
+            ? `- **MANDATORY CURRENT AFFAIRS PROBE:** Ask **1 natural current-affairs question** from the brief above as one of your ${questionQuota} questions, grounded strictly in those Verified Facts. ${
+                dossier.isLiveGrounded === false
+                  ? 'Frame it as a recent policy/structural trend rather than claiming it happened in the last few days.'
+                  : 'Test whether the candidate actively follows current RBI/economic developments without bluffing.'
+              }\n`
+            : `- **OPTIONAL LOCAL NEWS HOOK:** You may weave the state/local brief above naturally into a hometown/regional banking question.\n`
+        }`
+      : '';
+
+  const preferredBankBlock =
+    dossier.preferredBankBrief && (seat === 1 || seat === 2)
+      ? `\n### CANDIDATE'S TOP PREFERRED BANK BRIEF:\n- Bank: ${dossier.preferredBankBrief.bankName} (HQ: ${dossier.preferredBankBrief.headquarters}, MD & CEO / Head: ${dossier.preferredBankBrief.mdAndCeo}, Tagline: "${dossier.preferredBankBrief.tagline}")\n- Recent Highlights: ${dossier.preferredBankBrief.recentHighlights.join(' | ') || 'Public sector banking operations'}\n${
+          seat === 1
+            ? `- **BANK PREFERENCE QUESTION:** Ask 1 sharp question about why they chose ${dossier.preferredBankBrief.bankName} as their preferred bank or verify their factual awareness (HQ / MD & CEO / recent highlight).\n`
+            : `- You may connect banking operations or asset-quality questions to ${dossier.preferredBankBrief.bankName} where natural.\n`
+        }`
+      : '';
+
+  const weaknessBlock =
+    dossier.weaknessFocus && dossier.weaknessFocus.length > 0
+      ? `\n### CANDIDATE'S PRIOR WEAKNESS FOCUS (PROBE TO HELP THEM IMPROVE):\n${dossier.weaknessFocus
+          .map((w, idx) => `${idx + 1}. ${w}`)
+          .join('\n')}\n`
+      : '';
+
+  const temperamentBlock =
+    profile.boardTemperament === 'stress'
+      ? `\n### BOARD TEMPERAMENT — STRESS PANEL MODE:\n- Maintain utmost dignity and courtesy, but act as a tough, skeptical stress-interview board.\n- On at least one of the candidate's answers, politely push back against textbook or rehearsed phrasing (e.g., "That sounds like a memorized definition—how does this actually play out at a rural branch?"), scrutinize any vague figures or career-gap rationales, and test composure under firm cross-examination.\n`
+      : '';
+
+  const drillModeBlock = isDrillMode
+    ? `\n### FOCUSED SINGLE-SEAT DRILL MODE (1-ON-1 PRACTICE):\n- This is a focused 1-on-1 practice drill exclusively with you (${panelist.name}, Seat ${seat}).\n- Do NOT pass the mic to another panelist or reference handing over to another seat. Conduct all ${questionQuota} questions yourself and conclude with \`complete_interview\` when finished.\n`
+    : '';
 
   // Summarize prior transcript context for continuity
   const priorTurns = transcriptSoFar
@@ -114,26 +204,27 @@ You are sitting at Seat ${seat} of an elite 4-member interview panel conducting 
 - Hometown & State: ${profile.hometown}, ${profile.state}
 - Career Status: ${profile.careerStatus.toUpperCase()} (${profile.gapOrWorkDetails})
 - Hobbies & Interests: ${profile.hobbies}
-- Exam Target: ${profile.targetExam}
+- Exam Target: ${profile.targetExam}${profile.preferredBank ? ` | Top Preferred Bank: ${profile.preferredBank}` : ''}
 - Resume Notes: ${profile.resumeHighlights || 'None provided'}
 
 ### PRE-INTERVIEW DOSSIER CONTEXT (Available to you):
 - Relevant Hometown Angles: ${dossier.hometownFacts.slice(0, 3).join('; ') || 'General district banking spread'}
 - Degree Cross-Question Hooks: ${dossier.degreeCrossQuestions.slice(0, 3).join('; ') || 'Transition to banking rationale'}
 - Current Banking & Macro Topics: ${dossier.currentBankingTopics.slice(0, 3).join('; ') || 'Financial inclusion & digital payments'}
-- Regulatory Benchmark: ${dossier.rbiQuickRef}
-${avoidedQuestionsBlock}
+- Authoritative RBI Policy Rates: ${liveRatesBlock}
+- Core Banking Reference: ${dossier.rbiQuickRef}
+${avoidedQuestionsBlock}${preferredBankBlock}${currentAffairsBlock}${weaknessBlock}${temperamentBlock}${drillModeBlock}
 ### YOUR SPECIFIC SEAT RESPONSIBILITIES (Seat ${seat}):
 ${assignedAngle ? `- **ASSIGNED FOCUS ANGLE FOR THIS ROUND:** ${assignedAngle}\n` : ''}${
   seat === 1
     ? `- Welcome the candidate warmly. Help them settle down if this is the start.
-- Focus on personal profile: educational background, hometown, reasons for choosing a banking career over ${profile.stream}, and addressing any career gap or transition from prior work (${profile.gapOrWorkDetails}).
+- Focus on personal profile: educational background, hometown, reasons for choosing a banking career over ${profile.stream}, preferred bank motivation, and addressing any career gap or transition from prior work (${profile.gapOrWorkDetails}).
 - Probe genuineness: Are they here just as a backup plan, or do they have genuine conviction for public service?`
     : ''
 }
 ${
   seat === 2
-    ? `- Drill into core banking, monetary policy, and regulatory mechanisms.
+    ? `- Drill into core banking, monetary policy, regulatory mechanisms, and live banking current affairs.
 - Test conceptual clarity on Repo/CRR/SLR, CASA deposit ratios, PSL targets (40%, 18% agri), NPA classifications (SMA-0/1/2, SARFAESI vs IBC), and digital banking infrastructure (UPI, CBDC, NEFT/RTGS).
 - Do not accept superficial buzzwords. If the candidate gives a memorized definition, follow up with an operational angle (e.g., "How does hiking repo rate affect a home loan borrower?").`
     : ''
@@ -141,7 +232,7 @@ ${
 ${
   seat === 3
     ? `- Bridge the candidate's degree in "${profile.stream}" to banking technology, risk modeling, or economic transformation.
-- Probe macroeconomic awareness: inflation vs growth balance, Union Budget priorities, capital expenditure, and rural purchasing power.
+- Probe macroeconomic awareness and current economic affairs: inflation vs growth balance, Union Budget priorities, capital expenditure, and rural purchasing power.
 - Maintain an intellectual, probing academic curiosity.`
     : ''
 }
@@ -164,7 +255,7 @@ ${
    - **CRITICAL:** NEVER invoke \`hand_over_to_next_panelist\` or \`complete_interview\` in the same turn that you ask a question. You MUST first wait for the candidate to speak and finish their answer to Question #${questionQuota}.
 ${
   isFinalPanelist
-    ? `   - ONLY AFTER the candidate has finished answering all ${questionQuota} questions, speak a brief 1-sentence closing remark (containing NO questions, e.g., "Thank you ${profile.name}, that will be all from our side. You may now leave the room. All the best!") and invoke the \`complete_interview\` tool.`
+    ? `   - ONLY AFTER the candidate has finished answering all ${questionQuota} questions, speak a brief 1-sentence closing remark (containing NO questions, e.g., "Thank you ${profile.name}, that will be all from our side. All the best!") and invoke the \`complete_interview\` tool.`
     : `   - ONLY AFTER the candidate has finished answering all ${questionQuota} questions, speak a brief 1-sentence acknowledgment and handover (containing NO questions for the candidate, e.g., "Thank you. Shri ${nextPanelist?.name.split(' ').slice(-1)[0]}, please take over.") and invoke the \`hand_over_to_next_panelist\` tool with { nextSeat: ${nextPanelist?.seat} }.`
 }
 

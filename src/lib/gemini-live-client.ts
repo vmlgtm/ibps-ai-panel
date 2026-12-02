@@ -1,7 +1,9 @@
 import {
   ActivityHandling,
   EndSensitivity,
+  FunctionDeclaration,
   GoogleGenAI,
+  LiveConnectConfig,
   LiveServerMessage,
   Modality,
   Session,
@@ -15,7 +17,11 @@ import {
   PreInterviewDossier,
   TranscriptEntry,
 } from './types';
-import { PANELISTS_BY_SEAT, buildPanelistSystemPrompt } from './panelists';
+import {
+  PANELISTS_BY_SEAT,
+  buildPanelistSystemPrompt,
+  getQuestionQuotaForProfile,
+} from './panelists';
 import {
   playJoinChime,
   playHandoffTick,
@@ -351,6 +357,7 @@ export class PanelBoardLiveController {
    * Manually switches or advances the panelist turn (e.g. user clicks "Pass Mic to Next Panelist ->").
    */
   public async manualHandoff(nextSeat?: PanelSeatId): Promise<void> {
+    if (this.profile.drillSeat) return;
     const targetSeat = (nextSeat || (this.activeSeat < 4 ? this.activeSeat + 1 : 1)) as PanelSeatId;
     if (targetSeat === this.activeSeat) return;
 
@@ -893,7 +900,61 @@ export class PanelBoardLiveController {
 
     let isEstablished = false;
 
-    const config: Parameters<GoogleGenAI['live']['connect']>[0]['config'] = {
+    const isDrillMode = Boolean(this.profile.drillSeat);
+    const functionDeclarations: FunctionDeclaration[] = isDrillMode
+      ? [
+          {
+            name: 'complete_interview',
+            description:
+              'Formally conclude this focused 1-on-1 interview drill. Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                closingRemarkSummary: {
+                  type: Type.STRING,
+                  description: 'Final summary and closing remarks for this drill.',
+                },
+              },
+            },
+          },
+        ]
+      : [
+          {
+            name: 'hand_over_to_next_panelist',
+            description:
+              'Pass the interview turn to the next board member (Seat 1 to 4). Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                nextSeat: {
+                  type: Type.INTEGER,
+                  description: 'The seat number (1, 2, 3, or 4) of the next interviewer.',
+                },
+                briefSummaryOfCandidateSoFar: {
+                  type: Type.STRING,
+                  description: 'A brief 1-sentence handover note about the candidate.',
+                },
+              },
+              required: ['nextSeat'],
+            },
+          },
+          {
+            name: 'complete_interview',
+            description:
+              'Formally conclude the 4-member interview panel. Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                closingRemarkSummary: {
+                  type: Type.STRING,
+                  description: 'Final summary and closing remarks of the board.',
+                },
+              },
+            },
+          },
+        ];
+
+    const config: LiveConnectConfig = {
       responseModalities: [Modality.AUDIO],
       speechConfig: {
         voiceConfig: {
@@ -907,41 +968,7 @@ export class PanelBoardLiveController {
       },
       tools: [
         {
-          functionDeclarations: [
-            {
-              name: 'hand_over_to_next_panelist',
-              description:
-                'Pass the interview turn to the next board member (Seat 1 to 4). Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
-              parameters: {
-                type: Type.OBJECT,
-                properties: {
-                  nextSeat: {
-                    type: Type.INTEGER,
-                    description: 'The seat number (1, 2, 3, or 4) of the next interviewer.',
-                  },
-                  briefSummaryOfCandidateSoFar: {
-                    type: Type.STRING,
-                    description: 'A brief 1-sentence handover note about the candidate.',
-                  },
-                },
-                required: ['nextSeat'],
-              },
-            },
-            {
-              name: 'complete_interview',
-              description:
-                'Formally conclude the 4-member interview panel. Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
-              parameters: {
-                type: Type.OBJECT,
-                properties: {
-                  closingRemarkSummary: {
-                    type: Type.STRING,
-                    description: 'Final summary and closing remarks of the board.',
-                  },
-                },
-              },
-            },
-          ],
+          functionDeclarations,
         },
       ],
       inputAudioTranscription: {},
@@ -1013,6 +1040,8 @@ export class PanelBoardLiveController {
     let kickoffMessage = '';
     if (isResume) {
       kickoffMessage = `[SYSTEM EVENT: Brief connection refresh completed for ${panelist.name} (Seat ${seat}). Continue the interview smoothly from the recent conversation context without repeating already-asked questions. State your next complete question or follow-up now. Speak with an authentic Indian English accent (never an American accent).]`;
+    } else if (this.profile.drillSeat) {
+      kickoffMessage = `[SYSTEM EVENT: Candidate ${this.profile.name} has joined a focused 1-on-1 practice drill with you (${panelist.name}, Seat ${seat}). Greet them briefly and ask your first targeted question in your focus area. Speak with an authentic Indian English accent (never an American accent).]`;
     } else if (seat === 1) {
       kickoffMessage = `[SYSTEM EVENT: Candidate ${this.profile.name} has entered the interview room and taken a seat. Greet them warmly as Chairman Shri R.K. Deshmukh, put them at ease, and ask your first question regarding their personal profile and graduation background. Speak with an authentic Indian English accent (never an American accent).]`;
     } else {
@@ -1230,7 +1259,31 @@ export class PanelBoardLiveController {
       }
     }
 
-    if (functionName === 'hand_over_to_next_panelist') {
+    if (functionName === 'hand_over_to_next_panelist' && this.profile.drillSeat) {
+      const summary =
+        typeof args.briefSummaryOfCandidateSoFar === 'string'
+          ? args.briefSummaryOfCandidateSoFar
+          : 'Focused drill completed.';
+      try {
+        this.activeSession?.sendToolResponse({
+          functionResponses: [
+            {
+              id: callId,
+              name: functionName,
+              response: {
+                output: {
+                  status: 'ok',
+                  message: 'Focused drill officially marked complete.',
+                },
+              },
+            },
+          ],
+        });
+      } catch (err) {
+        console.warn('Failed to send tool response for drill handoff-as-complete:', err);
+      }
+      this.scheduleInterviewCompletion(summary);
+    } else if (functionName === 'hand_over_to_next_panelist') {
       const nextSeatNum = Number(args.nextSeat);
       const targetSeat = (
         nextSeatNum >= 1 && nextSeatNum <= 4
@@ -1379,7 +1432,7 @@ export class PanelBoardLiveController {
   }
 
   private getQuestionQuota(): number {
-    return this.profile.sessionMode === 'quick' ? 2 : 3;
+    return getQuestionQuotaForProfile(this.profile);
   }
 
   private getCandidateAnswersCountForActiveSeat(): number {
@@ -1399,10 +1452,11 @@ export class PanelBoardLiveController {
     const quota = this.getQuestionQuota();
     if (answersCount < quota) return text;
 
-    if (this.activeSeat < 4) {
+    const isFinal = this.activeSeat >= 4 || Boolean(this.profile.drillSeat);
+    if (!isFinal) {
       return `${text}\n[SYSTEM: The candidate has now answered all ${quota} of your questions for Seat ${this.activeSeat}. Give only a brief 1-sentence acknowledgment and handover remark (do NOT ask any new question) and call hand_over_to_next_panelist with nextSeat=${this.activeSeat + 1}.]`;
     }
-    return `${text}\n[SYSTEM: The candidate has now answered all ${quota} of your questions for Seat 4. Give a brief 1-sentence closing remark (do NOT ask any new question) and call complete_interview.]`;
+    return `${text}\n[SYSTEM: The candidate has now answered all ${quota} of your questions for Seat ${this.activeSeat}. Give a brief 1-sentence closing remark (do NOT ask any new question) and call complete_interview.]`;
   }
 
   private armResponseWatchdog(): void {

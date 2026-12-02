@@ -1,4 +1,19 @@
-import { CandidateProfile } from './types';
+import { CandidateProfile, LiveRbiRates } from './types';
+
+export const PSU_BANK_OPTIONS: string[] = [
+  'State Bank of India',
+  'Punjab National Bank',
+  'Bank of Baroda',
+  'Canara Bank',
+  'Union Bank of India',
+  'Bank of India',
+  'Indian Bank',
+  'Central Bank of India',
+  'Indian Overseas Bank',
+  'UCO Bank',
+  'Bank of Maharashtra',
+  'Punjab & Sind Bank',
+];
 
 export interface RbiRateStructure {
   repoRate: string;
@@ -186,18 +201,22 @@ export const RBI_BANKING_FACTSHEET: BankingFactSheet = {
 
 export const SAMPLE_PROFILES: CandidateProfile[] = [
   {
-    name: 'Aarav Sharma',
+    name: 'Ankit Tiwari',
     degree: 'B.Tech',
     stream: 'Computer Science and Engineering',
     graduationYear: '2024',
-    hometown: 'Jaipur',
-    state: 'Rajasthan',
+    hometown: 'Lucknow',
+    state: 'Uttar Pradesh',
     careerStatus: 'gap',
     gapOrWorkDetails: '1-year dedicated study gap preparing for competitive banking and civil services exams.',
     hobbies: 'Chess, competitive coding, following fintech and digital rupee trends',
     languagePref: 'hinglish',
     sessionMode: 'full',
     targetExam: 'IBPS PO',
+    preferredBank: 'Bank of Baroda',
+    includeCurrentAffairs: true,
+    boardTemperament: 'standard',
+    drillSeat: null,
     resumeHighlights: 'Led college robotics club; created a mini UPI payment simulator project; cleared IBPS PO Prelims & Mains in first attempt.',
   },
   {
@@ -213,10 +232,14 @@ export const SAMPLE_PROFILES: CandidateProfile[] = [
     languagePref: 'hinglish',
     sessionMode: 'quick',
     targetExam: 'IBPS PO',
+    preferredBank: 'Punjab National Bank',
+    includeCurrentAffairs: true,
+    boardTemperament: 'standard',
+    drillSeat: null,
     resumeHighlights: 'Top 5% in university commerce cohort; internship at a local rural cooperative society studying KCC loan disbursements.',
   },
   {
-    name: 'Rohan Deshpande',
+    name: 'Nikhil Deshpande',
     degree: 'B.E.',
     stream: 'Information Technology',
     graduationYear: '2023',
@@ -228,9 +251,37 @@ export const SAMPLE_PROFILES: CandidateProfile[] = [
     languagePref: 'english',
     sessionMode: 'full',
     targetExam: 'SBI PO',
+    preferredBank: 'State Bank of India',
+    includeCurrentAffairs: true,
+    boardTemperament: 'standard',
+    drillSeat: null,
     resumeHighlights: 'Promoted early at Infosys; built automated reconciliation pipelines; seeks public sector career for direct grassroots societal impact and pan-India branch leadership.',
   },
 ];
+
+export const DEFAULT_LIVE_RBI_RATES: LiveRbiRates = {
+  asOf: '2026 Static Reference',
+  repoRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.repoRate,
+  sdfRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.standingDepositFacilityRate,
+  msfRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.marginalStandingFacilityRate,
+  bankRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.bankRate,
+  crr: RBI_BANKING_FACTSHEET.monetaryPolicyRates.cashReserveRatio,
+  slr: RBI_BANKING_FACTSHEET.monetaryPolicyRates.statutoryLiquidityRatio,
+};
+
+export function formatRbiQuickRef(rates?: LiveRbiRates): string {
+  const r = rates || DEFAULT_LIVE_RBI_RATES;
+  const stancePart = r.mpcStance ? ` | Stance: ${r.mpcStance}` : '';
+  return `
+- Monetary Policy Rates (${r.asOf}): Repo Rate: ${r.repoRate} | SDF: ${r.sdfRate} | MSF: ${r.msfRate} | Bank Rate: ${r.bankRate} | CRR: ${r.crr} | SLR: ${r.slr}${stancePart}.
+- Priority Sector Lending (PSL): 40% of ANBC for commercial banks. Agriculture: 18% (SMF sub-target 10%), Micro Enterprises: 7.5%, Weaker Sections: 12%.
+- NPA Norms: 90 days overdue. SMA stages: SMA-0 (1-30 days), SMA-1 (31-60 days), SMA-2 (61-90 days). Asset classes: Sub-standard (<=12 mos, 15% prov), Doubtful D1 (25% prov), D2 (40% prov), D3 (100% prov), Loss Asset (100% prov).
+- Key Recovery Laws: SARFAESI Act 2002 (collateral seizure without court for > ₹1L), IBC 2016 (NCLT corporate insolvency 180+90d), DRT (>= ₹20L), Lok Adalats (<= ₹20L), NARCL (Bad Bank with govt guarantee).
+- DICGC Insurance: ₹5,00,000 per depositor per bank (principal + interest).
+- Schemes: PMJDY (zero balance, RuPay, ₹10,000 OD), PMMY Mudra (Shishu up to ₹50k, Kishore ₹50k-5L, Tarun ₹5L-10L/20L), PM Vishwakarma (18 trades, ₹15k toolkit, ₹1L+₹2L @ 5%), PMJJBY (₹436/yr, ₹2L life), PMSBY (₹20/yr, ₹2L accidental), APY (₹1k-5k/mo pension, age 18-40).
+- Payments: UPI & UPI Lite (wallet up to ₹2,000, max ₹500/tx without PIN), UPI 123Pay (feature phones), CBDC (e-Rupee sovereign digital currency), RTGS (min ₹2L real-time gross), NEFT (half-hourly batches 24x7), IMPS (immediate up to ₹5L).
+`.trim();
+}
 
 
 export const RBI_FACTSHEET_SUMMARY = `

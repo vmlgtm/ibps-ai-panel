@@ -1,19 +1,18 @@
 import type { Metadata } from "next";
-import { Plus_Jakarta_Sans, Instrument_Serif, JetBrains_Mono } from "next/font/google";
+import { Bricolage_Grotesque, DM_Sans, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 
-const sans = Plus_Jakarta_Sans({
-  variable: "--font-sans",
+const display = Bricolage_Grotesque({
+  variable: "--font-display",
   subsets: ["latin"],
+  weight: ["500", "600", "700", "800"],
   display: "swap",
 });
 
-const serif = Instrument_Serif({
-  variable: "--font-serif",
+const sans = DM_Sans({
+  variable: "--font-sans",
   subsets: ["latin"],
-  weight: "400",
-  style: ["normal", "italic"],
   display: "swap",
 });
 
@@ -24,8 +23,12 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Merit — Autonomous 4-Panelist IBPS & SBI PO Interview Board",
-  description: "Executive 4-member Indian banking interview board simulation powered by Gemini Live & Flash",
+  title: {
+    default: "Merit — AI Practice Interview Board for IBPS & SBI PO",
+    template: "%s — Merit",
+  },
+  description:
+    "Independent AI-powered 4-member mock interview practice platform for IBPS PO & SBI PO candidates. Built for practice only; verify all figures against official RBI and IBPS circulars.",
 };
 
 export default function RootLayout({
@@ -36,9 +39,9 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${sans.variable} ${serif.variable} ${mono.variable} h-full antialiased dark`}
+      className={`${sans.variable} ${display.variable} ${mono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100 font-sans selection:bg-white selection:text-zinc-950">
+      <body className="min-h-full flex flex-col bg-white text-[#18181B] font-sans selection:bg-[#4F46E5] selection:text-white">
         {children}
         <Analytics />
       </body>

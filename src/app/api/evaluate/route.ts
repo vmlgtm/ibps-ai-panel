@@ -1,12 +1,124 @@
 import { NextResponse } from 'next/server';
 import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
-import { CandidateProfile, EvaluationReport, TranscriptEntry } from '@/lib/types';
+import {
+  CandidateProfile,
+  DeliveryMetrics,
+  EvaluationReport,
+  PanelSeatId,
+  PreInterviewDossier,
+  TranscriptEntry,
+} from '@/lib/types';
 import { RBI_FACTSHEET_TEXT } from '@/lib/rbi-factsheet';
 
 interface EvaluateRequestBody {
   profile: CandidateProfile;
   transcript: TranscriptEntry[];
   webcamSnapshots?: string[]; // Array of base64 data URLs (e.g. data:image/jpeg;base64,...)
+  dossier?: PreInterviewDossier | null;
+}
+
+type CategoryKey = keyof EvaluationReport['categoryScores'];
+
+const CATEGORY_MAX: Record<CategoryKey, number> = {
+  bankingAwareness: 30,
+  personalProfileConviction: 25,
+  situationalOfficerQualities: 20,
+  honestyAntiBluff: 15,
+  communicationAndBodyLanguage: 10,
+};
+
+function getApplicableCategories(drillSeat?: PanelSeatId | null): CategoryKey[] {
+  switch (drillSeat) {
+    case 1:
+      return ['personalProfileConviction', 'honestyAntiBluff', 'communicationAndBodyLanguage'];
+    case 2:
+      return ['bankingAwareness', 'honestyAntiBluff', 'communicationAndBodyLanguage'];
+    case 3:
+      return ['bankingAwareness', 'personalProfileConviction', 'honestyAntiBluff', 'communicationAndBodyLanguage'];
+    case 4:
+      return ['situationalOfficerQualities', 'honestyAntiBluff', 'communicationAndBodyLanguage'];
+    default:
+      return [
+        'bankingAwareness',
+        'personalProfileConviction',
+        'situationalOfficerQualities',
+        'honestyAntiBluff',
+        'communicationAndBodyLanguage',
+      ];
+  }
+}
+
+function computeDeliveryMetrics(
+  exchanges: InterviewExchange[],
+  transcript: TranscriptEntry[]
+): DeliveryMetrics {
+  const candidateEntries = transcript.filter((e) => e.speaker === 'candidate');
+  const fullCandidateText = candidateEntries.map((e) => (e.text || '').trim()).join(' ');
+  const totalCandidateWords = fullCandidateText.split(/\s+/).filter(Boolean).length;
+  const answeredCount = exchanges.filter((ex) => ex.candidateVerbatimAnswer.length > 0).length;
+  const avgWordsPerAnswer = answeredCount > 0 ? Math.round(totalCandidateWords / answeredCount) : 0;
+
+  let pacingLabel: DeliveryMetrics['pacingLabel'] = 'Balanced';
+  if (avgWordsPerAnswer < 20) pacingLabel = 'Too Brief';
+  else if (avgWordsPerAnswer <= 45) pacingLabel = 'Concise';
+  else if (avgWordsPerAnswer <= 110) pacingLabel = 'Balanced';
+  else if (avgWordsPerAnswer <= 160) pacingLabel = 'Detailed';
+  else pacingLabel = 'Verbose';
+
+  const fillerRegex = /\b(um+|uh+|actually|basically|like|you know|matlab|sort of|kind of)\b/gi;
+  const countsMap = new Map<string, number>();
+  let match: RegExpExecArray | null;
+  while ((match = fillerRegex.exec(fullCandidateText)) !== null) {
+    const normalized = match[1].toLowerCase().replace(/^um+$/, 'um').replace(/^uh+$/, 'uh');
+    countsMap.set(normalized, (countsMap.get(normalized) || 0) + 1);
+  }
+
+  const fillerCounts = Array.from(countsMap.entries())
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([word, count]) => ({ word, count }));
+
+  return {
+    totalCandidateWords,
+    answeredCount,
+    avgWordsPerAnswer,
+    pacingLabel,
+    fillerCounts,
+  };
+}
+
+function buildLiveBenchmarksBlock(dossier?: PreInterviewDossier | null): string {
+  if (!dossier) return '';
+  const sections: string[] = [];
+
+  if (dossier.liveRbiRates) {
+    const r = dossier.liveRbiRates;
+    sections.push(
+      `LIVE RBI POLICY RATES (${r.asOf}): Repo: ${r.repoRate}, SDF: ${r.sdfRate}, MSF: ${r.msfRate}, Bank Rate: ${r.bankRate}, CRR: ${r.crr}, SLR: ${r.slr}${r.mpcStance ? `, MPC Stance: ${r.mpcStance}` : ''}.`
+    );
+  }
+
+  if (dossier.preferredBankBrief) {
+    const b = dossier.preferredBankBrief;
+    sections.push(
+      `PREFERRED BANK BRIEF (${b.bankName}): HQ: ${b.headquarters}, MD & CEO / Head: ${b.mdAndCeo}, Tagline: "${b.tagline}". Highlights: ${b.recentHighlights.join(' | ') || 'N/A'}.`
+    );
+  }
+
+  if (dossier.currentAffairs && dossier.currentAffairs.length > 0) {
+    const affairsText = dossier.currentAffairs
+      .map(
+        (c, i) =>
+          `  ${i + 1}. [${c.dateWindow}] ${c.headline}\n     Verified Facts: ${c.verifiedFacts.join(' | ')}`
+      )
+      .join('\n');
+    sections.push(`VERIFIED CURRENT AFFAIRS BRIEF:\n${affairsText}`);
+  }
+
+  if (sections.length === 0) return '';
+
+  return `\nVERIFIED LIVE SESSION BENCHMARKS (AUTHORITATIVE — OVERRIDES STATIC FACTSHEET BELOW WHENEVER PRESENT; NEVER FLAG ACCURATE LIVE FIGURES OR CURRENT AFFAIRS FACTS HERE AS BLUFFS):\n\"\"\"\n${sections.join('\n\n')}\n\"\"\"\n`;
 }
 
 interface InterviewExchange {
@@ -111,7 +223,7 @@ export async function POST(request: Request) {
     const { client } = getGeminiClient(customKey);
     const body: EvaluateRequestBody = await request.json();
 
-    const { profile, transcript, webcamSnapshots } = body;
+    const { profile, transcript, webcamSnapshots, dossier } = body;
 
     if (!profile) {
       return NextResponse.json({ error: 'Candidate profile is required' }, { status: 400 });
@@ -124,49 +236,59 @@ export async function POST(request: Request) {
       );
     }
 
+    const drillSeat = profile.drillSeat ?? null;
+    const applicableCategories = getApplicableCategories(drillSeat);
+    const applicableSet = new Set<CategoryKey>(applicableCategories);
+
     const exchanges = buildStructuredExchanges(transcript);
+    const deliveryMetrics = computeDeliveryMetrics(exchanges, transcript);
     const totalExchanges = exchanges.length;
-    const answeredExchanges = exchanges.filter(
-      (ex) => ex.candidateVerbatimAnswer.length > 0
-    ).length;
-    const totalCandidateWords = transcript
-      .filter((entry) => entry.speaker === 'candidate')
-      .reduce(
-        (sum, entry) =>
-          sum + (entry.text || '').trim().split(/\s+/).filter(Boolean).length,
-        0
-      );
+    const answeredExchanges = deliveryMetrics.answeredCount;
+    const totalCandidateWords = deliveryMetrics.totalCandidateWords;
 
     // Deterministic zero-score report when no candidate responses were recorded
     if (answeredExchanges === 0 || totalCandidateWords === 0) {
       const zeroReport: EvaluationReport = {
         overallScore: 0,
         verdict: 'Needs Improvement',
+        drillSeat,
+        deliveryMetrics,
         categoryScores: {
           bankingAwareness: {
             score: 0,
             max: 30,
-            note: 'No candidate responses were recorded to assess banking awareness or RBI knowledge.',
+            notApplicable: !applicableSet.has('bankingAwareness'),
+            note: !applicableSet.has('bankingAwareness')
+              ? `Not assessed in this focused Seat ${drillSeat} drill.`
+              : 'No candidate responses were recorded to assess banking awareness or RBI knowledge.',
           },
           personalProfileConviction: {
             score: 0,
             max: 25,
-            note: 'No candidate responses were recorded to evaluate profile conviction or career rationale.',
+            notApplicable: !applicableSet.has('personalProfileConviction'),
+            note: !applicableSet.has('personalProfileConviction')
+              ? `Not assessed in this focused Seat ${drillSeat} drill.`
+              : 'No candidate responses were recorded to evaluate profile conviction or career rationale.',
           },
           situationalOfficerQualities: {
             score: 0,
             max: 20,
-            note: 'No candidate responses were recorded for situational judgment or branch scenarios.',
+            notApplicable: !applicableSet.has('situationalOfficerQualities'),
+            note: !applicableSet.has('situationalOfficerQualities')
+              ? `Not assessed in this focused Seat ${drillSeat} drill.`
+              : 'No candidate responses were recorded for situational judgment or branch scenarios.',
           },
           honestyAntiBluff: {
             score: 0,
             max: 15,
+            notApplicable: !applicableSet.has('honestyAntiBluff'),
             note: 'No spoken or typed answers were recorded in this session.',
             bluffsDetected: [],
           },
           communicationAndBodyLanguage: {
             score: 0,
             max: 10,
+            notApplicable: !applicableSet.has('communicationAndBodyLanguage'),
             note: 'No verbal answers were recorded during the interview.',
             webcamObservations: [],
           },
@@ -184,7 +306,9 @@ export async function POST(request: Request) {
         actionItems: [
           'Verify your microphone permissions and audio input level indicator in the self-view tile before starting.',
           'Speak clearly after the panelist finishes, then press Space or click "Done Speaking" (or use the Chat text fallback) to log your answer.',
-          'Complete questions across all four panel seats so the board can grade your full IBPS PO readiness.',
+          drillSeat
+            ? `Complete all questions in this Seat ${drillSeat} drill so the board can grade your readiness.`
+            : 'Complete questions across all four panel seats so the board can grade your full IBPS PO readiness.',
         ],
       };
 
@@ -208,11 +332,18 @@ export async function POST(request: Request) {
             .join('\n\n')
         : transcript.map((entry) => `[${entry.speakerName}]: ${entry.text}`).join('\n\n');
 
+    const liveBenchmarksBlock = buildLiveBenchmarksBlock(dossier);
+    const drillInstructions = drillSeat
+      ? `\nFOCUSED SINGLE-SEAT DRILL MODE (Seat ${drillSeat} ONLY):
+- Only grade these applicable categories: ${applicableCategories.join(', ')}.
+- Any category NOT in that list MUST be scored 0 with a short note stating it was not assessed in this Seat ${drillSeat} drill.\n`
+      : '';
+
     const evaluationPrompt = `
 You are the Grand Assessment Committee of the Institute of Banking Personnel Selection (IBPS) and State Bank of India (SBI PO).
 You are conducting a strict, rigorous, and constructive viva voce evaluation for a Probationary Officer candidate.
-
-REFERENCE RBI & BANKING BENCHMARKS (Use ONLY to verify whether facts the candidate actually spoke are right or wrong):
+${liveBenchmarksBlock}
+REFERENCE RBI & BANKING BENCHMARKS (Use ONLY to verify whether facts the candidate actually spoke are right or wrong; LIVE SESSION BENCHMARKS above supersede static rates if both exist):
 \"\"\"
 ${RBI_FACTSHEET_TEXT}
 \"\"\"
@@ -222,15 +353,17 @@ CANDIDATE DETAILED APPLICATION FORM (DAF) (Use ONLY as background context — NE
 - Academic Degree: ${profile.degree} in ${profile.stream} (${profile.graduationYear})
 - Hometown: ${profile.hometown}, ${profile.state}
 - Career Status: ${profile.careerStatus} (Details: ${profile.gapOrWorkDetails})
-- Target Exam: ${profile.targetExam}
+- Target Exam: ${profile.targetExam}${profile.preferredBank ? ` | Preferred Bank: ${profile.preferredBank}` : ''}
 - Stated Hobbies: ${profile.hobbies}
 - Language Preference: ${profile.languagePref}
-- Mode: ${profile.sessionMode}
-
+- Mode: ${profile.sessionMode}${drillSeat ? ` (Focused Drill: Seat ${drillSeat})` : ' (Full 4-Seat Board)'}
+- Temperament: ${profile.boardTemperament || 'standard'}
+${drillInstructions}
 CANDIDATE PARTICIPATION SUMMARY:
 - Total Panelist Questions Asked: ${totalExchanges}
 - Questions Answered by Candidate: ${answeredExchanges}
 - Total Candidate Words Spoken/Typed: ${totalCandidateWords}
+- Average Words Per Answer: ${deliveryMetrics.avgWordsPerAnswer} (${deliveryMetrics.pacingLabel})
 
 STRUCTURED INTERVIEW EXCHANGES (Evaluate ONLY against the Candidate Verbatim Answer shown below):
 \"\"\"
@@ -379,26 +512,30 @@ The JSON must adhere to this exact schema:
       };
     });
 
-    // Clamp individual category scores to [0, max]
-    const categoryCaps: Array<
-      [keyof EvaluationReport['categoryScores'], number]
-    > = [
-      ['bankingAwareness', 30],
-      ['personalProfileConviction', 25],
-      ['situationalOfficerQualities', 20],
-      ['honestyAntiBluff', 15],
-      ['communicationAndBodyLanguage', 10],
+    // Clamp individual category scores to [0, max] and mark N/A categories in drill mode
+    const categoryCaps: Array<[CategoryKey, number]> = [
+      ['bankingAwareness', CATEGORY_MAX.bankingAwareness],
+      ['personalProfileConviction', CATEGORY_MAX.personalProfileConviction],
+      ['situationalOfficerQualities', CATEGORY_MAX.situationalOfficerQualities],
+      ['honestyAntiBluff', CATEGORY_MAX.honestyAntiBluff],
+      ['communicationAndBodyLanguage', CATEGORY_MAX.communicationAndBodyLanguage],
     ];
 
     for (const [key, maxVal] of categoryCaps) {
       const cat = report.categoryScores?.[key];
-      if (cat) {
+      if (!cat) continue;
+      if (!applicableSet.has(key)) {
+        cat.score = 0;
+        cat.notApplicable = true;
+        cat.note = `Not assessed in this focused Seat ${drillSeat} drill.`;
+      } else {
+        cat.notApplicable = false;
         cat.score = Math.round(Math.min(maxVal, Math.max(0, Number(cat.score) || 0)));
       }
     }
 
     // Compute strict mathematical ceiling from actual question-by-question performance
-    const expectedQuestions = Math.max(totalExchanges, 4);
+    const expectedQuestions = drillSeat ? Math.max(totalExchanges, 2) : Math.max(totalExchanges, 4);
     const sumQuestionScores = report.questionByQuestion.reduce(
       (acc, q) => acc + (Number(q.scoreOutOf10) || 0),
       0
@@ -413,14 +550,17 @@ The JSON must adhere to this exact schema:
       maxAllowedOverall = Math.min(maxAllowedOverall, 15);
     }
 
-    const rawCategorySum = categoryCaps.reduce(
-      (acc, [key]) => acc + (report.categoryScores?.[key]?.score || 0),
+    const applicableMax = applicableCategories.reduce((acc, key) => acc + CATEGORY_MAX[key], 0);
+    const applicableSum = applicableCategories.reduce(
+      (acc, key) => acc + (report.categoryScores?.[key]?.score || 0),
       0
     );
+    const normalizedPreScale =
+      applicableMax > 0 ? Math.round((applicableSum / applicableMax) * 100) : 0;
 
-    if (rawCategorySum > maxAllowedOverall && rawCategorySum > 0) {
-      const scale = maxAllowedOverall / rawCategorySum;
-      for (const [key] of categoryCaps) {
+    if (normalizedPreScale > maxAllowedOverall && applicableSum > 0) {
+      const scale = maxAllowedOverall / normalizedPreScale;
+      for (const key of applicableCategories) {
         const cat = report.categoryScores?.[key];
         if (cat) {
           cat.score = Math.floor(cat.score * scale);
@@ -428,13 +568,18 @@ The JSON must adhere to this exact schema:
       }
     }
 
-    // Recompute overallScore as exact sum of clamped category scores and derive verdict deterministically
-    const finalOverall = categoryCaps.reduce(
-      (acc, [key]) => acc + (report.categoryScores?.[key]?.score || 0),
+    // Recompute overallScore normalized to 0-100 across applicable categories and derive verdict deterministically
+    const finalApplicableSum = applicableCategories.reduce(
+      (acc, key) => acc + (report.categoryScores?.[key]?.score || 0),
       0
     );
-    report.overallScore = Math.min(100, Math.max(0, finalOverall));
+    report.overallScore =
+      applicableMax > 0
+        ? Math.min(100, Math.max(0, Math.round((finalApplicableSum / applicableMax) * 100)))
+        : 0;
     report.verdict = computeVerdict(report.overallScore);
+    report.drillSeat = drillSeat;
+    report.deliveryMetrics = deliveryMetrics;
 
     return NextResponse.json({
       success: true,

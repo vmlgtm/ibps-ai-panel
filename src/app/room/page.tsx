@@ -8,12 +8,21 @@ import {
   PreInterviewDossier,
   TranscriptEntry,
 } from '@/lib/types';
-import { PANELISTS, PANELISTS_BY_SEAT } from '@/lib/panelists';
-import { SAMPLE_PROFILES, RBI_FACTSHEET_SUMMARY } from '@/lib/rbi-factsheet';
+import {
+  PANELISTS,
+  PANELISTS_BY_SEAT,
+  getQuestionQuotaForProfile,
+} from '@/lib/panelists';
+import {
+  DEFAULT_LIVE_RBI_RATES,
+  SAMPLE_PROFILES,
+  RBI_FACTSHEET_SUMMARY,
+} from '@/lib/rbi-factsheet';
 import {
   LiveSessionStatus,
   PanelBoardLiveController,
 } from '@/lib/gemini-live-client';
+import { isUiSoundMuted, setUiSoundMuted } from '@/lib/ui-sound';
 import { PanelistCard } from '@/components/PanelistCard';
 import { WebcamMirror } from '@/components/WebcamMirror';
 import {
@@ -30,12 +39,23 @@ import {
   FileText,
   X,
   Send,
-  Sparkles,
   AlertCircle,
   Layout,
   LayoutGrid,
   Check,
+  Flame,
+  Eye,
+  EyeOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+
+const GREENROOM_TIPS = [
+  'If you do not know a figure, admit it calmly — the board rewards honesty over guessing.',
+  'Aim for 40–60 second structured answers: state your core point first, then one concrete example.',
+  'Keep your posture upright and speak clearly toward your mic; press Space when you finish an answer.',
+  'Expect Seat 4 (CGM HR) to test grassroots empathy and conversational Hindi/Hinglish readiness.',
+];
 
 const DEFAULT_DOSSIER: PreInterviewDossier = {
   hometownFacts: [
@@ -85,6 +105,7 @@ export default function BoardroomPage() {
 
   // Drawer state: null, 'chat', or 'dossier'
   const [activeDrawer, setActiveDrawer] = useState<'chat' | 'dossier' | null>(null);
+  const [revealCurrentAffairs, setRevealCurrentAffairs] = useState<boolean>(false);
 
   // Transcript & Subtitles
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
@@ -118,7 +139,16 @@ export default function BoardroomPage() {
   // Error Banner
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // UI Delight states: Done Speaking feedback & Baton Handoff Toast
+  // UI Delight states: Sound Mute, Greenroom Mic Test, Done Speaking feedback & Baton Handoff Toast
+  const [isSoundMuted, setIsSoundMuted] = useState<boolean>(false);
+  const [isTestingMic, setIsTestingMic] = useState<boolean>(false);
+  const [micTestLevel, setMicTestLevel] = useState<number>(0);
+  const [micTestError, setMicTestError] = useState<string | null>(null);
+  const [tipIndex, setTipIndex] = useState<number>(0);
+  const micTestStreamRef = useRef<MediaStream | null>(null);
+  const micTestCtxRef = useRef<AudioContext | null>(null);
+  const micTestRafRef = useRef<number | null>(null);
+
   const [doneSpeakingFlash, setDoneSpeakingFlash] = useState<boolean>(false);
   const [handoffBanner, setHandoffBanner] = useState<{
     fromName: string;
@@ -127,6 +157,87 @@ export default function BoardroomPage() {
   } | null>(null);
   const activeSeatRef = useRef<PanelSeatId>(1);
   const handoffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopMicTest = useCallback(() => {
+    if (micTestRafRef.current !== null) {
+      cancelAnimationFrame(micTestRafRef.current);
+      micTestRafRef.current = null;
+    }
+    if (micTestStreamRef.current) {
+      micTestStreamRef.current.getTracks().forEach((t) => t.stop());
+      micTestStreamRef.current = null;
+    }
+    if (micTestCtxRef.current) {
+      micTestCtxRef.current.close().catch(() => {});
+      micTestCtxRef.current = null;
+    }
+    setIsTestingMic(false);
+    setMicTestLevel(0);
+  }, []);
+
+  const toggleMicTest = useCallback(async () => {
+    if (isTestingMic) {
+      stopMicTest();
+      return;
+    }
+    setMicTestError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micTestStreamRef.current = stream;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      micTestCtxRef.current = ctx;
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      setIsTestingMic(true);
+
+      const tick = () => {
+        if (!micTestCtxRef.current) return;
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) {
+          const v = (data[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / data.length);
+        setMicTestLevel(Math.min(1, rms * 5));
+        micTestRafRef.current = requestAnimationFrame(tick);
+      };
+      micTestRafRef.current = requestAnimationFrame(tick);
+    } catch {
+      setMicTestError('Microphone permission blocked or unavailable.');
+      stopMicTest();
+    }
+  }, [isTestingMic, stopMicTest]);
+
+  useEffect(() => {
+    if (status !== 'idle') return;
+    const interval = setInterval(() => {
+      setTipIndex((prev) => (prev + 1) % GREENROOM_TIPS.length);
+    }, 7000);
+    return () => clearInterval(interval);
+  }, [status]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setIsSoundMuted(isUiSoundMuted());
+    });
+    return () => {
+      stopMicTest();
+    };
+  }, [stopMicTest]);
+
+  const handleToggleSound = () => {
+    const next = !isSoundMuted;
+    setIsSoundMuted(next);
+    setUiSoundMuted(next);
+  };
 
   useEffect(() => {
     activeSeatRef.current = activeSeat;
@@ -139,9 +250,12 @@ export default function BoardroomPage() {
     try {
       const storedProfile = sessionStorage.getItem('ibps_candidate_profile');
       if (storedProfile) {
-        const parsed = JSON.parse(storedProfile);
+        const parsed: CandidateProfile = JSON.parse(storedProfile);
         queueMicrotask(() => {
           setProfile(parsed);
+          const initial = (parsed.drillSeat || 1) as PanelSeatId;
+          setActiveSeat(initial);
+          activeSeatRef.current = initial;
         });
       }
       const storedDossier = sessionStorage.getItem('ibps_dossier');
@@ -194,6 +308,7 @@ export default function BoardroomPage() {
 
   // 4. Start / Connect Live Interview Board
   const startInterview = async () => {
+    stopMicTest();
     setErrorMessage(null);
     setStatus('connecting');
     setTranscript([]);
@@ -249,7 +364,7 @@ export default function BoardroomPage() {
         model: discoveredModel,
         profile,
         dossier,
-        initialSeat: 1,
+        initialSeat: (profile.drillSeat || 1) as PanelSeatId,
         callbacks: {
           onStatusChange: (newStatus) => {
             setStatus(newStatus);
@@ -272,7 +387,7 @@ export default function BoardroomPage() {
               }, 3200);
 
               import('@/lib/ui-sound')
-                .then((m) => (m as any).playHandoffTick?.())
+                .then((m) => m.playHandoffTick?.())
                 .catch(() => {});
             }
             if (panelistSpeakingTimerRef.current) {
@@ -448,7 +563,7 @@ export default function BoardroomPage() {
         clearTimeout(noteHintTimerRef.current);
         noteHintTimerRef.current = null;
       }
-      setActiveNoteHint(null);
+      queueMicrotask(() => setActiveNoteHint(null));
       return;
     }
 
@@ -503,7 +618,7 @@ export default function BoardroomPage() {
       hint = 'Noting career motivation...';
     }
 
-    setActiveNoteHint({ seat: targetSeat, text: hint });
+    queueMicrotask(() => setActiveNoteHint({ seat: targetSeat, text: hint }));
 
     if (noteHintTimerRef.current) {
       clearTimeout(noteHintTimerRef.current);
@@ -533,45 +648,51 @@ export default function BoardroomPage() {
     return counts;
   }, [transcript]);
 
-  const questionQuota = profile.sessionMode === 'quick' ? 2 : 3;
+  const isDrillMode = Boolean(profile.drillSeat);
+  const questionQuota = getQuestionQuotaForProfile(profile);
 
   // Last turn for live subtitle display when captions are on
   const latestTurn =
     transcript.length > 0 ? transcript[transcript.length - 1] : null;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-zinc-950 text-zinc-100 select-none">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#FAFAFA] text-[#18181B] select-none">
       {/* Top Minimal Header */}
-      <header className="h-12 px-5 flex items-center justify-between border-b border-white/[0.06] bg-zinc-950 shrink-0 z-30">
+      <header className="h-12 px-5 flex items-center justify-between border-b border-[#E4E4E7] bg-white shrink-0 z-30">
         {/* Left: Brand & Room title + Status Indicator */}
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2.5">
-            <span className="w-2 h-2 rotate-45 bg-[#E5B869] shadow-[0_0_10px_rgba(229,184,105,0.5)] shrink-0 inline-block" />
-            <span className="text-sm font-semibold tracking-tight text-white">
+            <span className="grid grid-cols-2 gap-0.5 shrink-0" aria-hidden="true">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48]" />
+              <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+            </span>
+            <span className="font-display font-bold text-base tracking-tight text-[#18181B]">
               Merit
             </span>
-            <span className="text-zinc-600 text-xs">/</span>
-            <span className="text-xs text-zinc-300 font-normal">
+            <span className="text-[#D4D4D8] text-xs">/</span>
+            <span className="text-xs text-[#18181B] font-medium">
               {profile.name}
             </span>
-            <span className="hidden sm:inline text-xs text-zinc-500 font-normal">
+            <span className="hidden sm:inline text-xs text-[#71717A] font-normal">
               · {profile.targetExam}
             </span>
           </div>
 
-          <div className="h-3 w-px bg-white/10 mx-1 hidden sm:block" />
+          <div className="h-3 w-px bg-[#E4E4E7] mx-1 hidden sm:block" />
 
           {/* Status Indicator */}
-          <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-zinc-900 border border-white/[0.08] text-[11px] text-zinc-300">
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 isCallLive
-                  ? 'bg-emerald-400 animate-pulse'
+                  ? 'bg-[#0D9488] animate-pulse'
                   : status === 'connecting'
-                  ? 'bg-amber-400 animate-pulse'
+                  ? 'bg-[#D97706] animate-pulse'
                   : status === 'error'
-                  ? 'bg-red-400'
-                  : 'bg-zinc-500'
+                  ? 'bg-[#E11D48]'
+                  : 'bg-[#A1A1AA]'
               }`}
             />
             <span className="capitalize">
@@ -581,16 +702,40 @@ export default function BoardroomPage() {
         </div>
 
         {/* Right: Monospace Session Timer & Active Seat Tag */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          {profile.boardTemperament === 'stress' && (
+            <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFF7ED] border border-[#FED7AA] text-[11px] font-semibold text-[#C2410C]">
+              <Flame className="w-3 h-3" strokeWidth={1.75} />
+              <span>Stress Panel</span>
+            </div>
+          )}
+
           {/* Active Seat Pill */}
-          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/[0.08] text-xs text-zinc-300">
-            <span className="text-zinc-500 font-mono text-[11px]">Seat {activeSeat}/4</span>
-            <span className="w-1 h-1 rounded-full bg-zinc-600" />
-            <span className="font-medium text-zinc-200">{activePanelist.name}</span>
+          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#52525B]">
+            <span className="text-[#71717A] font-mono text-[11px]">
+              {isDrillMode ? `Drill · Seat ${activeSeat}` : `Seat ${activeSeat}/4`}
+            </span>
+            <span className="w-1 h-1 rounded-full bg-[#D4D4D8]" />
+            <span className="font-semibold text-[#18181B]">{activePanelist.name}</span>
           </div>
 
+          {/* UI Sound Mute Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            className="p-1.5 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
+            title={isSoundMuted ? 'Unmute room chimes' : 'Mute room chimes'}
+            aria-label={isSoundMuted ? 'Unmute room chimes' : 'Mute room chimes'}
+          >
+            {isSoundMuted ? (
+              <VolumeX className="w-3.5 h-3.5" strokeWidth={1.75} />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+            )}
+          </button>
+
           {/* Monospace Session Timer */}
-          <div className="font-mono text-xs px-2.5 py-1 rounded-lg bg-zinc-900 border border-white/[0.08] text-zinc-300 tracking-wider">
+          <div className="font-mono text-xs px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-[#18181B] font-medium tracking-wider tabular-nums">
             {formatTime(sessionSeconds)}
           </div>
         </div>
@@ -598,17 +743,17 @@ export default function BoardroomPage() {
 
       {/* Dismissible Error Banner */}
       {errorMessage && (
-        <div className="bg-red-950/60 border-b border-red-500/20 px-5 py-2 text-xs text-red-200 flex items-center justify-between z-30 shrink-0">
+        <div className="bg-[#FFF1F2] border-b border-[#FECDD3] px-5 py-2 text-xs text-[#9F1239] flex items-center justify-between z-30 shrink-0">
           <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0" strokeWidth={1.5} />
+            <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
             <span>{errorMessage}</span>
           </div>
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            className="text-red-400 hover:text-white p-1 rounded transition"
+            className="text-[#E11D48] hover:text-[#9F1239] p-1 rounded transition cursor-pointer"
           >
-            <X className="w-3.5 h-3.5" strokeWidth={1.5} />
+            <X className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
         </div>
       )}
@@ -619,19 +764,19 @@ export default function BoardroomPage() {
         <main className="flex-1 relative p-3 md:p-5 flex flex-col overflow-hidden">
           {/* Smooth Baton Handoff Toast Banner */}
           {handoffBanner && (
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-zinc-900/95 border border-white/15 shadow-2xl flex items-center gap-2.5 text-xs text-zinc-200 backdrop-blur-md animate-fade-in">
-              <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-white/95 border border-[#E4E4E7] shadow-lg flex items-center gap-2.5 text-xs text-[#18181B] backdrop-blur-md animate-fade-in">
+              <span className="w-2 h-2 rounded-full bg-[#4F46E5] animate-pulse" />
               <span>
-                Floor passed to <strong className="text-white font-medium">{handoffBanner.toName}</strong>{' '}
-                <span className="text-zinc-400">({handoffBanner.toTitle})</span>
+                Floor passed to <strong className="font-semibold">{handoffBanner.toName}</strong>{' '}
+                <span className="text-[#52525B]">({handoffBanner.toTitle})</span>
               </span>
             </div>
           )}
 
           {/* Done Speaking Feedback Toast */}
           {doneSpeakingFlash && (
-            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-emerald-950/90 border border-emerald-500/40 shadow-2xl flex items-center gap-2 text-xs text-emerald-200 backdrop-blur-md animate-fade-in">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs text-[#065F46] font-medium backdrop-blur-md animate-fade-in">
+              <span className="w-2 h-2 rounded-full bg-[#0D9488] animate-ping" />
               <span>Response logged · Panelist is replying...</span>
             </div>
           )}
@@ -646,13 +791,11 @@ export default function BoardroomPage() {
                   isActive={true}
                   isSpeaking={panelistSpeaking}
                   audioLevel={panelistAudioLevel}
-                  canPassMic={isCallLive}
+                  canPassMic={isCallLive && !isDrillMode}
                   variant="spotlight"
                   status={status}
                   questionsAsked={questionsAskedBySeat[activeSeat] || 0}
                   questionQuota={questionQuota}
-                  canFinishTurn={isCallLive && !panelistSpeaking}
-                  onDoneSpeaking={handleDoneSpeaking}
                   onPassMic={() => {
                     const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
                     handlePassMic(next);
@@ -665,7 +808,9 @@ export default function BoardroomPage() {
                 {/* Stacks other 3 panelists */}
                 {otherPanelists.map((panelist) => {
                   let contextState = 'Taking notes';
-                  if (status === 'idle') {
+                  if (isDrillMode) {
+                    contextState = 'Not in drill';
+                  } else if (status === 'idle') {
                     contextState = 'Ready';
                   } else if (panelist.seat < activeSeat) {
                     contextState = 'Completed turn';
@@ -677,26 +822,27 @@ export default function BoardroomPage() {
                   }
 
                   const hint =
-                    activeNoteHint?.seat === panelist.seat
+                    !isDrillMode && activeNoteHint?.seat === panelist.seat
                       ? activeNoteHint.text
                       : null;
 
                   return (
-                    <PanelistCard
-                      key={panelist.seat}
-                      panelist={panelist}
-                      isActive={false}
-                      isSpeaking={false}
-                      audioLevel={0}
-                      canPassMic={isCallLive}
-                      variant="filmstrip"
-                      status={status}
-                      filmstripContextState={contextState}
-                      questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
-                      questionQuota={questionQuota}
-                      noteTakingHint={hint}
-                      onPassMic={() => handlePassMic(panelist.seat)}
-                    />
+                    <div key={panelist.seat} className={isDrillMode ? 'opacity-45' : ''}>
+                      <PanelistCard
+                        panelist={panelist}
+                        isActive={false}
+                        isSpeaking={false}
+                        audioLevel={0}
+                        canPassMic={isCallLive && !isDrillMode}
+                        variant="filmstrip"
+                        status={status}
+                        filmstripContextState={contextState}
+                        questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
+                        questionQuota={questionQuota}
+                        noteTakingHint={hint}
+                        onPassMic={() => handlePassMic(panelist.seat)}
+                      />
+                    </div>
                   );
                 })}
 
@@ -722,34 +868,34 @@ export default function BoardroomPage() {
               <div className="lg:col-span-8 xl:col-span-9 h-full min-h-0 grid grid-cols-1 sm:grid-cols-2 gap-3 md:gap-4">
                 {PANELISTS.map((panelist) => {
                   const isActive = panelist.seat === activeSeat;
+                  const dimmedInDrill = isDrillMode && !isActive;
                   const hint =
-                    !isActive && activeNoteHint?.seat === panelist.seat
+                    !isDrillMode && !isActive && activeNoteHint?.seat === panelist.seat
                       ? activeNoteHint.text
                       : null;
                   return (
-                    <PanelistCard
-                      key={panelist.seat}
-                      panelist={panelist}
-                      isActive={isActive}
-                      isSpeaking={isActive && panelistSpeaking}
-                      audioLevel={isActive ? panelistAudioLevel : 0}
-                      canPassMic={isCallLive}
-                      variant="grid"
-                      status={status}
-                      questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
-                      questionQuota={questionQuota}
-                      noteTakingHint={hint}
-                      canFinishTurn={isActive && isCallLive && !panelistSpeaking}
-                      onDoneSpeaking={handleDoneSpeaking}
-                      onPassMic={() => {
-                        if (isActive) {
-                          const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
-                          handlePassMic(next);
-                        } else {
-                          handlePassMic(panelist.seat);
-                        }
-                      }}
-                    />
+                    <div key={panelist.seat} className={`h-full min-h-0 ${dimmedInDrill ? 'opacity-40' : ''}`}>
+                      <PanelistCard
+                        panelist={panelist}
+                        isActive={isActive}
+                        isSpeaking={isActive && panelistSpeaking}
+                        audioLevel={isActive ? panelistAudioLevel : 0}
+                        canPassMic={isCallLive && !isDrillMode}
+                        variant="grid"
+                        status={status}
+                        questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
+                        questionQuota={questionQuota}
+                        noteTakingHint={hint}
+                        onPassMic={() => {
+                          if (isActive) {
+                            const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
+                            handlePassMic(next);
+                          } else {
+                            handlePassMic(panelist.seat);
+                          }
+                        }}
+                      />
+                    </div>
                   );
                 })}
               </div>
@@ -771,49 +917,54 @@ export default function BoardroomPage() {
                 </div>
 
                 {/* Board Progression Card */}
-                <div className="flex-1 bg-zinc-900/60 border border-white/[0.08] rounded-2xl p-4 flex flex-col justify-between overflow-y-auto min-h-[160px]">
+                <div className="flex-1 bg-white border border-[#E4E4E7] rounded-2xl p-4 flex flex-col justify-between overflow-y-auto min-h-[160px] shadow-2xs">
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
+                      <span className="text-xs font-display font-bold text-[#18181B] uppercase tracking-wider">
                         Board Progression
                       </span>
-                      <span className="text-[10px] font-mono text-zinc-400">
-                        Seat {activeSeat} of 4
+                      <span className="text-[10px] font-mono text-[#71717A]">
+                        {isDrillMode ? `Drill Seat ${activeSeat}` : `Seat ${activeSeat} of 4`}
                       </span>
                     </div>
 
                     <div className="space-y-2">
                       {PANELISTS.map((p) => {
                         const isCurrent = p.seat === activeSeat;
-                        const isPast = p.seat < activeSeat;
+                        const isPast = !isDrillMode && p.seat < activeSeat;
+                        const dimmedInDrill = isDrillMode && !isCurrent;
                         return (
                           <div
                             key={p.seat}
-                            onClick={() => isCallLive && handlePassMic(p.seat)}
-                            className={`p-2.5 rounded-xl border flex items-center justify-between text-xs transition cursor-pointer ${
-                              isCurrent
-                                ? 'bg-zinc-800/90 border-white/30 text-white font-medium shadow-sm'
+                            onClick={() => isCallLive && !isDrillMode && handlePassMic(p.seat)}
+                            className={`p-2.5 rounded-xl border flex items-center justify-between text-xs transition ${
+                              dimmedInDrill
+                                ? 'bg-[#FAFAFA] border-[#E4E4E7] text-[#A1A1AA] opacity-50 cursor-default'
+                                : isCurrent
+                                ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#18181B] font-semibold shadow-2xs cursor-pointer'
                                 : isPast
-                                ? 'bg-zinc-950/40 border-white/5 text-zinc-400'
-                                : 'bg-zinc-900/40 border-white/5 text-zinc-300 hover:border-white/10'
+                                ? 'bg-[#ECFDF5]/60 border-[#A7F3D0] text-[#065F46] cursor-pointer'
+                                : 'bg-white border-[#E4E4E7] text-[#52525B] hover:border-[#D4D4D8] cursor-pointer'
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0">
                               <span
                                 className={`w-5 h-5 rounded-full flex items-center justify-center font-mono text-[10px] shrink-0 ${
                                   isCurrent
-                                    ? 'bg-white text-zinc-950 font-bold'
+                                    ? 'bg-[#4F46E5] text-white font-bold'
                                     : isPast
-                                    ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                                    : 'bg-zinc-800 text-zinc-400'
+                                    ? 'bg-[#0D9488] text-white font-bold'
+                                    : 'bg-[#F4F4F5] text-[#71717A]'
                                 }`}
                               >
                                 {isPast ? '✓' : p.seat}
                               </span>
                               <span className="truncate">{p.name}</span>
                             </div>
-                            <span className="text-[10px] text-zinc-400 shrink-0 font-mono">
-                              {isCurrent
+                            <span className="text-[10px] shrink-0 font-mono">
+                              {dimmedInDrill
+                                ? 'Not in drill'
+                                : isCurrent
                                 ? isCallLive
                                   ? 'Speaking'
                                   : 'Active'
@@ -827,21 +978,68 @@ export default function BoardroomPage() {
                     </div>
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-white/5 text-[11px] text-zinc-500 flex items-center justify-between">
+                  <div className="mt-4 pt-3 border-t border-[#E4E4E7] text-[11px] text-[#71717A] flex items-center justify-between">
                     <span>
                       {profile.sessionMode === 'quick' ? 'Express (2 turns)' : 'Comprehensive (3 turns)'}
                     </span>
-                    <span className="text-zinc-400 font-mono">Room 1</span>
+                    <span className="text-[#52525B] font-mono">Panel Room 1</span>
                   </div>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Netflix-Style Single-Line Rolling Closed Captions (CC Overlay) */}
+          {/* Pre-Entry Greenroom Strip (Mic Check + Rotating Tip before entering) */}
+          {status === 'idle' && (
+            <div className="mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  onClick={toggleMicTest}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                    isTestingMic
+                      ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                      : 'bg-[#FAFAFA] border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
+                  }`}
+                >
+                  <Mic className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>{isTestingMic ? 'Stop mic test' : 'Test mic'}</span>
+                </button>
+
+                {isTestingMic && (
+                  <div className="flex items-end gap-1 h-4" aria-label="Microphone input level">
+                    {Array.from({ length: 10 }).map((_, idx) => {
+                      const threshold = (idx + 1) * 0.1;
+                      const lit = micTestLevel >= threshold * 0.8;
+                      return (
+                        <span
+                          key={idx}
+                          className={`w-1 rounded-full transition-all duration-75 ${
+                            lit ? 'bg-[#0D9488]' : 'bg-[#E4E4E7]'
+                          }`}
+                          style={{ height: `${6 + idx}px` }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+
+                {micTestError && (
+                  <span className="text-[11px] text-[#E11D48] font-medium">{micTestError}</span>
+                )}
+              </div>
+
+              <p className="text-[11px] text-[#52525B] truncate max-w-xl">
+                <span className="text-[#4F46E5] font-semibold mr-1.5">Board tip:</span>
+                {GREENROOM_TIPS[tipIndex]}
+              </p>
+            </div>
+          )}
+
+          {/* Crisp Single-Line Rolling Closed Captions (CC Overlay) */}
           {showCaptions && (livePartial || (panelistSpeaking && latestTurn)) && (
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl w-[90%] md:w-auto px-5 py-2.5 rounded-xl bg-black/85 backdrop-blur-md border border-white/10 text-center pointer-events-none transition-all z-20 shadow-2xl">
-              <span className="text-xs font-medium text-zinc-400 mr-2">
+            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl w-[90%] md:w-auto px-5 py-2.5 rounded-2xl bg-[#18181B]/90 backdrop-blur-md text-white text-center pointer-events-none transition-all z-20 shadow-xl">
+              <span className="text-xs font-semibold text-[#C7D2FE] mr-2">
                 {livePartial
                   ? livePartial.speaker === 'candidate'
                     ? profile.name
@@ -849,7 +1047,7 @@ export default function BoardroomPage() {
                   : activePanelist.name}
                 :
               </span>
-              <span className="text-sm text-zinc-100 font-normal">
+              <span className="text-sm text-white font-normal">
                 {(() => {
                   const captionText = livePartial ? livePartial.text : latestTurn?.text || '';
                   const words = captionText.trim().split(/\s+/).filter(Boolean);
@@ -864,28 +1062,28 @@ export default function BoardroomPage() {
 
         {/* Right-Hand Slide-Over Side Panel (Drawer) */}
         {activeDrawer && (
-          <aside className="w-80 md:w-96 border-l border-white/[0.08] bg-zinc-950 flex flex-col h-full shrink-0 z-30 transition-all">
+          <aside className="w-80 md:w-96 border-l border-[#E4E4E7] bg-white flex flex-col h-full shrink-0 z-30 transition-all shadow-lg">
             {/* Drawer Header & Tabs */}
-            <div className="h-14 px-4 border-b border-white/[0.08] flex items-center justify-between shrink-0 bg-zinc-950">
-              <div className="flex items-center gap-1 bg-zinc-900 p-0.5 rounded-lg border border-white/[0.06]">
+            <div className="h-14 px-4 border-b border-[#E4E4E7] flex items-center justify-between shrink-0 bg-white">
+              <div className="flex items-center gap-1 bg-[#F4F4F5] p-0.5 rounded-xl border border-[#E4E4E7]">
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('chat')}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition ${
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
                     activeDrawer === 'chat'
-                      ? 'bg-zinc-800 text-white shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-white text-[#18181B] shadow-2xs'
+                      : 'text-[#71717A] hover:text-[#18181B]'
                   }`}
                 >
-                  Transcript & Chat
+                  Transcript &amp; Chat
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveDrawer('dossier')}
-                  className={`px-3 py-1 rounded-md text-xs font-medium transition ${
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
                     activeDrawer === 'dossier'
-                      ? 'bg-zinc-800 text-white shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-white text-[#18181B] shadow-2xs'
+                      : 'text-[#71717A] hover:text-[#18181B]'
                   }`}
                 >
                   Board Dossier
@@ -895,10 +1093,10 @@ export default function BoardroomPage() {
               <button
                 type="button"
                 onClick={() => setActiveDrawer(null)}
-                className="p-1.5 rounded-lg hover:bg-zinc-900 text-zinc-400 hover:text-zinc-200 transition"
+                className="p-1.5 rounded-lg hover:bg-[#F4F4F5] text-[#71717A] hover:text-[#18181B] transition cursor-pointer"
                 title="Close drawer"
               >
-                <X className="w-4 h-4" strokeWidth={1.5} />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
@@ -906,12 +1104,12 @@ export default function BoardroomPage() {
             {activeDrawer === 'chat' && (
               <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
                 {/* Transcript Scroll Area */}
-                <div className="flex-1 p-4 overflow-y-auto space-y-3">
+                <div className="flex-1 p-4 overflow-y-auto space-y-3 bg-[#FAFAFA]">
                   {transcript.length === 0 && !livePartial && (
-                    <div className="flex flex-col items-center justify-center h-48 text-center text-zinc-500 text-xs">
-                      <MessageSquare className="w-6 h-6 mb-2 text-zinc-600" strokeWidth={1.5} />
-                      <p className="font-medium text-zinc-300">Board dialogue log</p>
-                      <p className="text-[11px] mt-1 text-zinc-500 max-w-[220px]">
+                    <div className="flex flex-col items-center justify-center h-48 text-center text-[#71717A] text-xs">
+                      <MessageSquare className="w-6 h-6 mb-2 text-[#A1A1AA]" strokeWidth={1.5} />
+                      <p className="font-semibold text-[#18181B]">Board dialogue log</p>
+                      <p className="text-[11px] mt-1 text-[#71717A] max-w-[220px]">
                         Verbatim turns and live transcripts will stream here once the interview starts.
                       </p>
                     </div>
@@ -922,17 +1120,17 @@ export default function BoardroomPage() {
                       key={entry.id}
                       className={`p-3 rounded-xl text-xs space-y-1 ${
                         entry.speaker === 'candidate'
-                          ? 'bg-zinc-900 border border-white/10 text-zinc-200 ml-4'
+                          ? 'bg-[#EEF2FF] border border-[#C7D2FE] text-[#18181B] ml-4'
                           : entry.speaker === 'panelist'
-                          ? 'bg-zinc-900/40 border border-white/[0.06] text-zinc-300 mr-4'
-                          : 'bg-zinc-900/20 border border-white/[0.04] text-zinc-500 text-center italic py-1.5'
+                          ? 'bg-white border border-[#E4E4E7] text-[#3F3F46] mr-4 shadow-2xs'
+                          : 'bg-[#F4F4F5] border border-[#E4E4E7] text-[#71717A] text-center italic py-1.5'
                       }`}
                     >
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-medium text-zinc-300">
+                        <span className="font-semibold text-[#18181B]">
                           {entry.speakerName}
                         </span>
-                        <span className="text-[10px] text-zinc-500 font-mono">
+                        <span className="text-[10px] text-[#71717A] font-mono">
                           {new Date(entry.timestamp).toLocaleTimeString([], {
                             hour: '2-digit',
                             minute: '2-digit',
@@ -947,12 +1145,12 @@ export default function BoardroomPage() {
                   {/* Streaming live caption */}
                   {livePartial && (
                     <div
-                      className={`p-3 rounded-xl text-xs space-y-1 border border-white/20 bg-zinc-900/60 animate-pulse ${
-                        livePartial.speaker === 'candidate' ? 'ml-4 text-zinc-200' : 'mr-4 text-zinc-300'
+                      className={`p-3 rounded-xl text-xs space-y-1 border border-[#C7D2FE] bg-white animate-pulse ${
+                        livePartial.speaker === 'candidate' ? 'ml-4 text-[#18181B]' : 'mr-4 text-[#52525B]'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
-                        <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#4F46E5]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5] animate-ping" />
                         <span>
                           {livePartial.speaker === 'candidate'
                             ? `${profile.name} (Speaking...)`
@@ -966,21 +1164,8 @@ export default function BoardroomPage() {
                   <div ref={transcriptEndRef} />
                 </div>
 
-                {/* Text Fallback Input & Demo Answer Trigger */}
-                <div className="p-3 border-t border-white/[0.08] bg-zinc-950 space-y-2 shrink-0">
-                  {/* Simulate Demo Answer for quick review */}
-                  <button
-                    type="button"
-                    onClick={handleSimulateDemo}
-                    disabled={!isCallLive}
-                    className="w-full py-1.5 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-xs text-zinc-300 hover:text-white flex items-center justify-center gap-1.5 transition disabled:opacity-40"
-                    title="Send sample answer for silent testing"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-                    <span>Simulate Demo Answer (Seat {activeSeat})</span>
-                  </button>
-
-                  {/* Fallback Text Input */}
+                {/* Text Fallback Input */}
+                <div className="p-3 border-t border-[#E4E4E7] bg-white space-y-2 shrink-0">
                   <form onSubmit={handleSendText} className="flex gap-2">
                     <input
                       type="text"
@@ -988,50 +1173,62 @@ export default function BoardroomPage() {
                       onChange={(e) => setTypedAnswer(e.target.value)}
                       placeholder="Type response (mic fallback)..."
                       disabled={!isCallLive}
-                      className="flex-1 px-3 py-2 rounded-xl bg-zinc-900 border border-white/10 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-white/30 transition disabled:opacity-40"
+                      className="flex-1 px-3 py-2 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:border-[#4F46E5] transition disabled:opacity-40"
                     />
                     <button
                       type="submit"
                       disabled={!typedAnswer.trim() || !isCallLive}
-                      className="px-3 py-2 rounded-xl bg-white hover:bg-zinc-200 text-zinc-950 font-medium text-xs transition disabled:opacity-30 flex items-center justify-center"
+                      className="px-3 py-2 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition disabled:opacity-30 flex items-center justify-center cursor-pointer"
                     >
-                      <Send className="w-3.5 h-3.5" strokeWidth={1.5} />
+                      <Send className="w-3.5 h-3.5" strokeWidth={1.75} />
                     </button>
                   </form>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleSimulateDemo}
+                      disabled={!isCallLive}
+                      className="text-[11px] text-[#71717A] hover:text-[#18181B] underline underline-offset-2 transition disabled:opacity-30 cursor-pointer"
+                      title="Insert a sample candidate answer for silent testing"
+                    >
+                      Demo: insert sample answer (Seat {activeSeat})
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
 
             {/* Tab 2: Board Dossier & RBI Rates */}
             {activeDrawer === 'dossier' && (
-              <div className="flex-1 p-4 overflow-y-auto space-y-4 text-xs min-h-0">
+              <div className="flex-1 p-4 overflow-y-auto space-y-4 text-xs min-h-0 bg-[#FAFAFA]">
                 {/* Candidate Summary */}
-                <div className="p-3 rounded-xl bg-zinc-900/60 border border-white/[0.08] space-y-2">
+                <div className="p-3 rounded-xl bg-white border border-[#E4E4E7] space-y-2 shadow-2xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-zinc-200">{profile.name}</span>
-                    <span className="font-mono text-[10px] text-zinc-400 uppercase">
+                    <span className="font-display font-bold text-[#18181B]">{profile.name}</span>
+                    <span className="font-mono text-[10px] font-semibold text-[#4F46E5] uppercase">
                       {profile.targetExam}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-400">
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-[#52525B]">
                     <div>
-                      <span className="text-zinc-500 block text-[10px]">Degree</span>
+                      <span className="text-[#71717A] block text-[10px]">Degree</span>
                       <span>
                         {profile.degree} ({profile.stream})
                       </span>
                     </div>
                     <div>
-                      <span className="text-zinc-500 block text-[10px]">Hometown</span>
+                      <span className="text-[#71717A] block text-[10px]">Hometown</span>
                       <span>
                         {profile.hometown}, {profile.state}
                       </span>
                     </div>
                     <div>
-                      <span className="text-zinc-500 block text-[10px]">Graduation</span>
+                      <span className="text-[#71717A] block text-[10px]">Graduation</span>
                       <span>{profile.graduationYear}</span>
                     </div>
                     <div>
-                      <span className="text-zinc-500 block text-[10px]">Status</span>
+                      <span className="text-[#71717A] block text-[10px]">Status</span>
                       <span className="capitalize">{profile.careerStatus}</span>
                     </div>
                   </div>
@@ -1039,14 +1236,14 @@ export default function BoardroomPage() {
 
                 {/* Hometown Facts */}
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
+                  <span className="text-[11px] font-semibold text-[#71717A] uppercase tracking-wider">
                     Hometown Facts ({profile.hometown})
                   </span>
                   <ul className="space-y-1">
                     {dossier.hometownFacts.map((fact, i) => (
                       <li
                         key={i}
-                        className="p-2 rounded-lg bg-zinc-900/40 border border-white/[0.06] text-zinc-300 text-[11px] leading-relaxed"
+                        className="p-2.5 rounded-xl bg-white border border-[#E4E4E7] text-[#3F3F46] text-[11px] leading-relaxed"
                       >
                         {fact}
                       </li>
@@ -1056,14 +1253,14 @@ export default function BoardroomPage() {
 
                 {/* Degree Cross-Questions */}
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
+                  <span className="text-[11px] font-semibold text-[#71717A] uppercase tracking-wider">
                     Degree Cross-Questions ({profile.degree})
                   </span>
                   <ul className="space-y-1">
                     {dossier.degreeCrossQuestions.map((q, i) => (
                       <li
                         key={i}
-                        className="p-2 rounded-lg bg-zinc-900/40 border border-white/[0.06] text-zinc-300 text-[11px] leading-relaxed"
+                        className="p-2.5 rounded-xl bg-white border border-[#E4E4E7] text-[#3F3F46] text-[11px] leading-relaxed"
                       >
                         {q}
                       </li>
@@ -1071,59 +1268,193 @@ export default function BoardroomPage() {
                   </ul>
                 </div>
 
-                {/* RBI 2026 Factsheet */}
-                <div className="space-y-1.5">
-                  <span className="text-[11px] font-medium text-zinc-400 uppercase tracking-wider">
-                    RBI 2026 Policy Reference
-                  </span>
-                  <pre className="p-3 rounded-lg bg-zinc-900/70 border border-white/[0.08] text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed">
-                    {dossier.rbiQuickRef}
-                  </pre>
-                </div>
+                {/* Adaptive Weakness Focus */}
+                {dossier.weaknessFocus && dossier.weaknessFocus.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-semibold text-[#D97706] uppercase tracking-wider">
+                      Adaptive Weakness Focus
+                    </span>
+                    <ul className="space-y-1">
+                      {dossier.weaknessFocus.map((w, i) => (
+                        <li
+                          key={i}
+                          className="p-2.5 rounded-xl bg-[#FEFCE8] border border-[#FDE68A] text-[#92400E] text-[11px] leading-relaxed"
+                        >
+                          {w}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Preferred Bank Brief */}
+                {dossier.preferredBankBrief && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-semibold text-[#71717A] uppercase tracking-wider">
+                      Preferred Bank ({dossier.preferredBankBrief.bankName})
+                    </span>
+                    <div className="p-2.5 rounded-xl bg-white border border-[#E4E4E7] text-[11px] text-[#52525B] space-y-1">
+                      <p>
+                        <strong className="text-[#18181B]">HQ:</strong> {dossier.preferredBankBrief.headquarters} ·{' '}
+                        <strong className="text-[#18181B]">Head:</strong> {dossier.preferredBankBrief.mdAndCeo}
+                      </p>
+                      <p className="text-[#71717A] italic">&ldquo;{dossier.preferredBankBrief.tagline}&rdquo;</p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Current Affairs Watchlist (Spoiler-Shielded by Default) */}
+                {dossier.currentAffairs && dossier.currentAffairs.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[#71717A] uppercase tracking-wider">
+                        Current Affairs ({dossier.currentAffairs.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setRevealCurrentAffairs((prev) => !prev)}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[10px] font-medium text-[#18181B] cursor-pointer"
+                      >
+                        {revealCurrentAffairs ? (
+                          <>
+                            <EyeOff className="w-3 h-3" strokeWidth={1.75} />
+                            <span>Hide</span>
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="w-3 h-3" strokeWidth={1.75} />
+                            <span>Reveal Current Affairs Brief</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    {revealCurrentAffairs ? (
+                      <ul className="space-y-1.5">
+                        {dossier.currentAffairs.map((item, i) => (
+                          <li
+                            key={i}
+                            className="p-2.5 rounded-xl bg-white border border-[#E4E4E7] text-[#52525B] text-[11px] space-y-1"
+                          >
+                            <div className="flex items-center justify-between text-[10px] text-[#71717A] font-mono">
+                              <span>{item.dateWindow}</span>
+                              <span>Seat {item.targetSeat}</span>
+                            </div>
+                            <p className="font-semibold text-[#18181B]">{item.headline}</p>
+                            {item.verifiedFacts.map((fact, fi) => (
+                              <p key={fi} className="text-[#52525B]">
+                                • {fact}
+                              </p>
+                            ))}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="p-2.5 rounded-xl bg-white border border-[#E4E4E7] text-[11px] text-[#71717A] italic">
+                        Spoiler-shielded so you answer cold during the viva. Click Reveal to inspect verified news briefs.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Live RBI Policy Rates & Reference */}
+                {(() => {
+                  const rates = dossier.liveRbiRates || DEFAULT_LIVE_RBI_RATES;
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#71717A] uppercase tracking-wider">
+                          RBI Rates ({rates.asOf})
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-medium ${
+                            dossier.isLiveGrounded
+                              ? 'bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]'
+                              : 'bg-white text-[#52525B] border border-[#E4E4E7]'
+                          }`}
+                        >
+                          {dossier.isLiveGrounded ? 'Live Search' : 'Static Ref'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
+                        <div className="p-2 rounded-xl bg-white border border-[#E4E4E7]">
+                          <span className="text-[9px] text-[#71717A] block">Repo</span>
+                          <span className="text-[#18181B] font-semibold">{rates.repoRate}</span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-[#E4E4E7]">
+                          <span className="text-[9px] text-[#71717A] block">SDF</span>
+                          <span className="text-[#18181B] font-semibold">{rates.sdfRate}</span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-[#E4E4E7]">
+                          <span className="text-[9px] text-[#71717A] block">MSF</span>
+                          <span className="text-[#18181B] font-semibold">{rates.msfRate}</span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-[#E4E4E7]">
+                          <span className="text-[9px] text-[#71717A] block">CRR</span>
+                          <span className="text-[#18181B] font-semibold">{rates.crr}</span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-[#E4E4E7]">
+                          <span className="text-[9px] text-[#71717A] block">SLR</span>
+                          <span className="text-[#18181B] font-semibold">{rates.slr}</span>
+                        </div>
+                        <div className="p-2 rounded-xl bg-white border border-[#E4E4E7]">
+                          <span className="text-[9px] text-[#71717A] block">Bank Rate</span>
+                          <span className="text-[#18181B] font-semibold">{rates.bankRate}</span>
+                        </div>
+                      </div>
+                      <pre className="p-3 rounded-xl bg-white border border-[#E4E4E7] text-[11px] font-mono text-[#52525B] whitespace-pre-wrap leading-relaxed">
+                        {dossier.rbiQuickRef}
+                      </pre>
+                      <p className="text-[10px] text-[#B45309] leading-relaxed">
+                        AI-fetched or static reference figures may lag official MPC announcements.
+                        Verify at rbi.org.in.
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </aside>
         )}
       </div>
 
-      {/* Bottom Google Meet Control Bar */}
-      <footer className="h-20 px-6 flex items-center justify-between border-t border-white/[0.06] bg-zinc-950 shrink-0 z-30">
+      {/* Bottom Control Bar */}
+      <footer className="h-20 px-6 flex items-center justify-between border-t border-[#E4E4E7] bg-white shrink-0 z-30">
         {/* Left: Meeting Metadata & Layout Switcher Pill */}
         <div className="hidden md:flex items-center gap-3">
           <div className="flex items-center gap-2 text-xs">
-            <span className="font-semibold text-zinc-200">IBPS PO Board</span>
-            <span className="text-zinc-600">·</span>
-            <span className="text-zinc-400">Panel Room 1</span>
+            <span className="font-display font-bold text-[#18181B]">IBPS PO Board</span>
+            <span className="text-[#D4D4D8]">·</span>
+            <span className="text-[#71717A]">Panel Room 1</span>
           </div>
 
-          <div className="h-3.5 w-px bg-white/10" />
+          <div className="h-3.5 w-px bg-[#E4E4E7]" />
 
           {/* Layout Switcher Pill: Spotlight | Grid */}
-          <div className="flex items-center p-0.5 rounded-lg bg-zinc-900 border border-white/10 text-xs">
+          <div className="flex items-center p-0.5 rounded-xl bg-[#F4F4F5] border border-[#E4E4E7] text-xs">
             <button
               type="button"
               onClick={() => setLayoutMode('spotlight')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
                 layoutMode === 'spotlight'
-                  ? 'bg-zinc-800 text-white font-medium shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white text-[#18181B] font-semibold shadow-2xs'
+                  : 'text-[#71717A] hover:text-[#18181B]'
               }`}
               title="Spotlight view: Focus on active speaker"
             >
-              <Layout className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <Layout className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>Spotlight</span>
             </button>
             <button
               type="button"
               onClick={() => setLayoutMode('grid')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
                 layoutMode === 'grid'
-                  ? 'bg-zinc-800 text-white font-medium shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-white text-[#18181B] font-semibold shadow-2xs'
+                  : 'text-[#71717A] hover:text-[#18181B]'
               }`}
               title="Grid view: View all panelists"
             >
-              <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.5} />
+              <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>Grid</span>
             </button>
           </div>
@@ -1135,10 +1466,10 @@ export default function BoardroomPage() {
             <button
               type="button"
               onClick={startInterview}
-              className="bg-[#E5B869] hover:bg-[#ecd094] text-zinc-950 px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-[0_0_25px_rgba(229,184,105,0.25)] cursor-pointer active:scale-[0.99]"
+              className="bg-[#18181B] hover:bg-[#27272A] text-white px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-[0_2px_0_#000] active:translate-y-0.5 cursor-pointer"
             >
-              <Play className="w-4 h-4 fill-current text-zinc-950" strokeWidth={1.5} />
-              <span>Join & Start Interview</span>
+              <Play className="w-4 h-4 fill-current text-white" strokeWidth={1.75} />
+              <span>Knock &amp; Enter Boardroom</span>
             </button>
           ) : (
             <>
@@ -1148,15 +1479,15 @@ export default function BoardroomPage() {
                 onClick={toggleMic}
                 className={`h-11 px-4 rounded-full border transition flex items-center justify-center cursor-pointer ${
                   isMicMuted
-                    ? 'bg-red-500/20 border-red-500/40 text-red-300 hover:bg-red-500/30'
-                    : 'bg-zinc-900 border-white/10 text-zinc-100 hover:bg-zinc-800'
+                    ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#E11D48] hover:bg-[#FFE4E6]'
+                    : 'bg-white border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
                 }`}
                 title={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
               >
                 {isMicMuted ? (
-                  <MicOff className="w-4 h-4" strokeWidth={1.5} />
+                  <MicOff className="w-4 h-4" strokeWidth={1.75} />
                 ) : (
-                  <Mic className="w-4 h-4" strokeWidth={1.5} />
+                  <Mic className="w-4 h-4" strokeWidth={1.75} />
                 )}
               </button>
 
@@ -1165,16 +1496,16 @@ export default function BoardroomPage() {
                 <button
                   type="button"
                   onClick={handleDoneSpeaking}
-                  className="h-11 px-4 rounded-full bg-[#E5B869]/15 hover:bg-[#E5B869]/25 border border-[#E5B869]/35 hover:border-[#E5B869]/60 text-[#F7E3B5] transition flex items-center gap-2 cursor-pointer shadow-md hover:shadow-[0_0_15px_rgba(229,184,105,0.2)] text-xs font-medium animate-fade-in"
+                  className="h-11 px-4 rounded-full bg-[#EEF2FF] hover:bg-[#E0E7FF] border border-[#C7D2FE] text-[#4F46E5] transition flex items-center gap-2 cursor-pointer shadow-2xs text-xs font-semibold animate-fade-in"
                   title={
                     status === 'speaking'
                       ? 'Nudge panelist to continue (Shortcut: Space)'
                       : 'Signal to panelist that you are finished speaking (Shortcut: Space)'
                   }
                 >
-                  <Check className="w-4 h-4 text-[#E5B869]" strokeWidth={2} />
+                  <Check className="w-4 h-4 text-[#4F46E5]" strokeWidth={2.25} />
                   <span>{status === 'speaking' ? 'Continue Panelist' : 'Done Speaking'}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-zinc-950/80 border border-[#E5B869]/40 font-mono text-[10px] text-[#F7E3B5] font-semibold shadow-inner">
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-[#C7D2FE] font-mono text-[10px] text-[#4F46E5] font-semibold">
                     Space
                   </span>
                 </button>
@@ -1186,15 +1517,15 @@ export default function BoardroomPage() {
                 onClick={() => setIsCameraOn((prev) => !prev)}
                 className={`h-11 px-4 rounded-full border transition flex items-center justify-center cursor-pointer ${
                   !isCameraOn
-                    ? 'bg-red-500/20 border-red-500/40 text-red-300 hover:bg-red-500/30'
-                    : 'bg-zinc-900 border-white/10 text-zinc-100 hover:bg-zinc-800'
+                    ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#E11D48] hover:bg-[#FFE4E6]'
+                    : 'bg-white border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
                 }`}
                 title={isCameraOn ? 'Turn off camera' : 'Turn on camera'}
               >
                 {isCameraOn ? (
-                  <Video className="w-4 h-4" strokeWidth={1.5} />
+                  <Video className="w-4 h-4" strokeWidth={1.75} />
                 ) : (
-                  <VideoOff className="w-4 h-4" strokeWidth={1.5} />
+                  <VideoOff className="w-4 h-4" strokeWidth={1.75} />
                 )}
               </button>
 
@@ -1204,47 +1535,49 @@ export default function BoardroomPage() {
                 onClick={() => setShowCaptions((prev) => !prev)}
                 className={`h-11 px-4 rounded-full border transition flex items-center justify-center cursor-pointer ${
                   showCaptions
-                    ? 'bg-white/20 border-white/30 text-white'
-                    : 'bg-zinc-900 border-white/10 text-zinc-400 hover:bg-zinc-800'
+                    ? 'bg-[#18181B] border-[#18181B] text-white'
+                    : 'bg-white border-[#E4E4E7] text-[#71717A] hover:bg-[#F4F4F5]'
                 }`}
                 title={showCaptions ? 'Turn off captions' : 'Turn on captions'}
               >
-                <Subtitles className="w-4 h-4" strokeWidth={1.5} />
+                <Subtitles className="w-4 h-4" strokeWidth={1.75} />
               </button>
 
               {/* Interrupt / Barge-In Speaker */}
               <button
                 type="button"
                 onClick={handleBargeIn}
-                className="h-11 px-4 rounded-full border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white transition flex items-center gap-2 cursor-pointer"
+                className="h-11 px-4 rounded-full border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition flex items-center gap-2 cursor-pointer"
                 title="Interrupt current speaker immediately"
               >
-                <Hand className="w-4 h-4" strokeWidth={1.5} />
-                <span className="hidden sm:inline text-xs font-medium">Interrupt</span>
+                <Hand className="w-4 h-4" strokeWidth={1.75} />
+                <span className="hidden sm:inline text-xs font-semibold">Interrupt</span>
               </button>
 
-              {/* Next Panelist / Pass Mic */}
-              <button
-                type="button"
-                onClick={() => {
-                  const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
-                  handlePassMic(next);
-                }}
-                className="h-11 px-4 rounded-full border border-white/10 bg-zinc-900 hover:bg-zinc-800 text-zinc-200 transition flex items-center gap-1.5 cursor-pointer"
-                title={`Pass mic to Seat ${activeSeat < 4 ? activeSeat + 1 : 1}`}
-              >
-                <span className="text-xs font-medium">Pass Mic</span>
-                <SkipForward className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-              </button>
+              {/* Next Panelist / Pass Mic (hidden in Single-Seat Drill Mode) */}
+              {!isDrillMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
+                    handlePassMic(next);
+                  }}
+                  className="h-11 px-4 rounded-full border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] transition flex items-center gap-1.5 cursor-pointer"
+                  title={`Pass mic to Seat ${activeSeat < 4 ? activeSeat + 1 : 1}`}
+                >
+                  <span className="text-xs font-semibold">Pass Mic</span>
+                  <SkipForward className="w-3.5 h-3.5 text-[#71717A]" strokeWidth={1.75} />
+                </button>
+              )}
 
               {/* End Call & View Scorecard */}
               <button
                 type="button"
                 onClick={endInterview}
-                className="bg-red-600 hover:bg-red-500 text-white px-5 h-11 rounded-full text-xs font-semibold flex items-center gap-2 shadow-lg transition cursor-pointer"
+                className="bg-[#E11D48] hover:bg-[#BE123C] text-white px-5 h-11 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm transition cursor-pointer"
                 title="Conclude interview and generate score report"
               >
-                <PhoneOff className="w-4 h-4" strokeWidth={1.5} />
+                <PhoneOff className="w-4 h-4" strokeWidth={1.75} />
                 <span className="hidden sm:inline">End Call</span>
               </button>
             </>
@@ -1261,15 +1594,15 @@ export default function BoardroomPage() {
             }
             className={`px-3.5 h-11 rounded-full border transition flex items-center gap-2 relative cursor-pointer ${
               activeDrawer === 'chat'
-                ? 'bg-zinc-800 border-white/30 text-white'
-                : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
+                ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4F46E5]'
+                : 'bg-white border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
             }`}
             title="Toggle Transcript & Chat Drawer"
           >
-            <MessageSquare className="w-4 h-4" strokeWidth={1.5} />
-            <span className="hidden sm:inline text-xs font-medium">Chat</span>
+            <MessageSquare className="w-4 h-4" strokeWidth={1.75} />
+            <span className="hidden sm:inline text-xs font-semibold">Chat</span>
             {transcript.length > 0 && (
-              <span className="font-mono text-[10px] bg-zinc-800 px-1.5 py-0.2 rounded-full border border-white/10 text-zinc-300">
+              <span className="font-mono text-[10px] bg-[#F4F4F5] px-1.5 py-0.2 rounded-full border border-[#E4E4E7] text-[#18181B]">
                 {transcript.length}
               </span>
             )}
@@ -1283,13 +1616,13 @@ export default function BoardroomPage() {
             }
             className={`px-3.5 h-11 rounded-full border transition flex items-center gap-2 cursor-pointer ${
               activeDrawer === 'dossier'
-                ? 'bg-zinc-800 border-white/30 text-white'
-                : 'bg-zinc-900 border-white/10 text-zinc-300 hover:bg-zinc-800'
+                ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4F46E5]'
+                : 'bg-white border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
             }`}
             title="Toggle Pre-Interview Dossier & RBI Rates"
           >
-            <FileText className="w-4 h-4" strokeWidth={1.5} />
-            <span className="hidden sm:inline text-xs font-medium">Dossier</span>
+            <FileText className="w-4 h-4" strokeWidth={1.75} />
+            <span className="hidden sm:inline text-xs font-semibold">Dossier</span>
           </button>
         </div>
       </footer>

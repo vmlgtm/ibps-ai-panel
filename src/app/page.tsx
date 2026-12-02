@@ -1,15 +1,26 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
+import { SiteHeader } from '@/components/SiteHeader';
+import { SiteFooter } from '@/components/SiteFooter';
 import {
   CandidateProfile,
+  PanelSeatId,
+  PastAttemptSummary,
   PreInterviewDossier,
 } from '@/lib/types';
 import {
+  PSU_BANK_OPTIONS,
   SAMPLE_PROFILES,
 } from '@/lib/rbi-factsheet';
+import { PANELISTS, PANELISTS_BY_SEAT } from '@/lib/panelists';
 import {
+  clearAttemptHistory,
+  deriveWeaknessProfile,
+  getAttemptHistory,
   getQuestionHistory,
   resetQuestionHistory,
   QuestionHistory,
@@ -25,34 +36,27 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
-  Sparkles,
   SlidersHorizontal,
   FileText,
-  Ticket,
+  History,
+  Flame,
+  Newspaper,
+  Target,
+  Trash2,
+  ShieldAlert,
+  RotateCcw,
 } from 'lucide-react';
 
 export default function HomePage() {
   const router = useRouter();
 
   // Candidate Profile State
-  const [profile, setProfile] = useState<CandidateProfile>({
-    name: 'Aarav Sharma',
-    targetExam: 'IBPS PO',
-    degree: 'B.Tech',
-    stream: 'Computer Science & Engineering',
-    graduationYear: '2024',
-    hometown: 'Jaipur',
-    state: 'Rajasthan',
-    careerStatus: 'gap',
-    gapOrWorkDetails: '1-year study gap preparing for banking and civil services exams.',
-    hobbies: 'Chess, competitive coding, fintech and digital rupee trends',
-    languagePref: 'hinglish',
-    sessionMode: 'full',
-    resumeHighlights: 'Led college robotics club; built mini UPI simulator project.',
-  });
+  const [profile, setProfile] = useState<CandidateProfile>(SAMPLE_PROFILES[0]);
 
-  // View Mode: 'bio' (Natural language Mad-Libs / Boarding Pass) vs 'grid' (Traditional 4-row form)
+  // Progressive Disclosure Drawers
+  const [showDafDrawer, setShowDafDrawer] = useState(false);
   const [viewMode, setViewMode] = useState<'bio' | 'grid'>('bio');
+  const [showBoardSettings, setShowBoardSettings] = useState(false);
 
   // Resume Auto-Fill State
   const [showResumeDrawer, setShowResumeDrawer] = useState(false);
@@ -71,22 +75,77 @@ export default function HomePage() {
   const [isPreparing, setIsPreparing] = useState(false);
   const [preparationStep, setPreparationStep] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [acceptedDisclaimer, setAcceptedDisclaimer] = useState(false);
+  const [disclaimerHighlight, setDisclaimerHighlight] = useState(false);
 
-  // Question Memory & Round Rotation State
+  // Question Memory, Attempt History & Round Rotation State
   const [questionHistory, setQuestionHistory] = useState<QuestionHistory>({
     roundCount: 1,
     pastQuestions: [],
   });
+  const [attemptHistory, setAttemptHistory] = useState<PastAttemptSummary[]>([]);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
 
-  // Load custom key and past question history from localStorage on mount
+  // Load custom key, past question history, attempt history & pending drill seat on mount
   useEffect(() => {
     const savedKey = localStorage.getItem('ibps_gemini_api_key');
-    if (savedKey) {
-      setGeminiApiKey(savedKey);
-    }
+    const savedDisclaimer =
+      localStorage.getItem('ibps_ai_disclaimer_accepted') === 'true' ||
+      sessionStorage.getItem('ibps_ai_disclaimer_accepted') === 'true';
     const history = getQuestionHistory();
-    setQuestionHistory(history);
+    const attempts = getAttemptHistory();
+    const pendingDrill = sessionStorage.getItem('ibps_pending_drill_seat');
+    if (pendingDrill) {
+      sessionStorage.removeItem('ibps_pending_drill_seat');
+    }
+
+    queueMicrotask(() => {
+      if (savedKey) {
+        setGeminiApiKey(savedKey);
+      }
+      if (savedDisclaimer) {
+        setAcceptedDisclaimer(true);
+      }
+      setQuestionHistory(history);
+      setAttemptHistory(attempts);
+      if (pendingDrill) {
+        const seatNum = Number(pendingDrill);
+        if (seatNum >= 1 && seatNum <= 4) {
+          setProfile((prev) => ({ ...prev, drillSeat: seatNum as PanelSeatId }));
+        }
+      }
+    });
   }, []);
+
+  const weaknessProfile = React.useMemo(
+    () => deriveWeaknessProfile(attemptHistory),
+    [attemptHistory]
+  );
+
+  const handleClearAttemptHistory = () => {
+    clearAttemptHistory();
+    setAttemptHistory([]);
+  };
+
+  const handleOpenPastAttempt = (attempt: PastAttemptSummary) => {
+    const signature = attempt.transcript
+      .map((t) => `${t.id}:${t.speaker}:${t.text.length}`)
+      .join('|');
+    sessionStorage.setItem('ibps_candidate_profile', JSON.stringify(attempt.profile));
+    sessionStorage.setItem('ibps_transcript', JSON.stringify(attempt.transcript));
+    if (attempt.dossier) {
+      sessionStorage.setItem('ibps_dossier', JSON.stringify(attempt.dossier));
+    } else {
+      sessionStorage.removeItem('ibps_dossier');
+    }
+    sessionStorage.setItem(
+      'ibps_evaluation_report',
+      JSON.stringify({ transcriptSignature: signature, report: attempt.report })
+    );
+    sessionStorage.removeItem('ibps_webcam_snapshots');
+    setHistoryModalOpen(false);
+    router.push('/report');
+  };
 
   const handleResetMemory = () => {
     resetQuestionHistory();
@@ -162,6 +221,12 @@ export default function HomePage() {
 
     if (!profile.name.trim() || !profile.degree.trim() || !profile.hometown.trim()) {
       setErrorMessage('Please fill in your Name, Degree, and Hometown.');
+      setShowDafDrawer(true);
+      return;
+    }
+
+    if (!acceptedDisclaimer) {
+      setDisclaimerHighlight(true);
       return;
     }
 
@@ -169,7 +234,6 @@ export default function HomePage() {
       setIsPreparing(true);
       setPreparationStep('Saving candidate profile...');
 
-      // 1. Clear stale interview/report data and store fresh candidate profile in sessionStorage
       sessionStorage.removeItem('ibps_evaluation_report');
       sessionStorage.removeItem('ibps_transcript');
       sessionStorage.removeItem('ibps_webcam_snapshots');
@@ -191,6 +255,7 @@ export default function HomePage() {
           profile,
           pastQuestions: questionHistory.pastQuestions,
           roundNumber: questionHistory.roundCount,
+          weaknessFocus: weaknessProfile.summaryLines,
         }),
       });
 
@@ -202,10 +267,7 @@ export default function HomePage() {
       const data = await res.json();
       const dossier: PreInterviewDossier = data.dossier;
 
-      // 2. Store dossier in sessionStorage
       sessionStorage.setItem('ibps_dossier', JSON.stringify(dossier));
-
-      // 3. Navigate to boardroom
       router.push('/room');
     } catch (err: unknown) {
       console.error(err);
@@ -222,685 +284,970 @@ export default function HomePage() {
     return profile.name === sample.name && profile.degree === sample.degree;
   };
 
-  return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col selection:bg-white selection:text-zinc-950">
-      {/* Top Understated Navigation Bar */}
-      <header className="h-14 border-b border-white/[0.07] bg-zinc-950/80 backdrop-blur-md sticky top-0 z-40">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="w-2 h-2 rotate-45 bg-[#E5B869] shadow-[0_0_10px_rgba(229,184,105,0.5)] shrink-0 inline-block" />
-            <span className="text-base font-semibold tracking-tight text-white">
-              Merit
-            </span>
-            <span className="text-xs text-zinc-500 font-normal">
-              IBPS &amp; SBI PO
-            </span>
-          </div>
+  const selectedPanelist = profile.drillSeat ? PANELISTS_BY_SEAT[profile.drillSeat] : null;
 
-          {/* Quick Header Actions */}
-          <div className="flex items-center gap-2">
+  return (
+    <div
+      className="min-h-screen bg-white text-[#18181B] flex flex-col selection:bg-[#4F46E5] selection:text-white"
+      style={{
+        backgroundImage:
+          'radial-gradient(ellipse at 50% -15%, rgba(129, 140, 248, 0.14), rgba(251, 146, 60, 0.08) 42%, rgba(255,255,255,0) 70%)',
+      }}
+    >
+      {/* Unified Header */}
+      <SiteHeader
+        showStartCta={false}
+        rightSlot={
+          <>
+            <Link
+              href="/pricing"
+              className="px-2.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors"
+            >
+              Pricing
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => setHistoryModalOpen(true)}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+              <span>History</span>
+              {attemptHistory.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#EEF2FF] text-[10px] font-mono font-semibold text-[#4F46E5]">
+                  {attemptHistory.length}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => setCheatSheetOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 hover:bg-zinc-850 hover:border-zinc-700 text-zinc-300 text-xs transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors cursor-pointer"
             >
-              <BookOpen className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-              <span className="hidden sm:inline">RBI Reference</span>
-              <span className="sm:hidden">Reference</span>
+              <BookOpen className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+              <span className="hidden sm:inline">RBI Ref</span>
+              <span className="sm:hidden">Ref</span>
             </button>
 
             <button
               type="button"
               onClick={() => setApiKeyModalOpen(true)}
-              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-zinc-800 bg-zinc-900/60 hover:bg-zinc-850 hover:border-zinc-700 text-zinc-300 text-xs transition-colors cursor-pointer"
+              aria-label="Gemini API key settings"
+              title={geminiApiKey ? 'Custom Gemini API Key active' : 'Configure custom Gemini API key'}
+              className="relative p-2 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition-colors cursor-pointer"
             >
-              <Key className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-              <span>{geminiApiKey ? 'API Key Configured' : 'API Key'}</span>
-              <span
-                className={`w-1.5 h-1.5 rounded-full ${
-                  geminiApiKey ? 'bg-emerald-400' : 'bg-zinc-600'
-                }`}
-              />
+              <Key className="w-3.5 h-3.5" strokeWidth={1.75} />
+              {geminiApiKey && (
+                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
+              )}
             </button>
-          </div>
-        </div>
-      </header>
+          </>
+        }
+      />
 
-      {/* Main Container */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 flex flex-col justify-center">
-        {/* Hero Section */}
-        <div className="text-center max-w-xl mx-auto mb-6 space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-medium text-zinc-100 tracking-tight">
-            Mock Interview Board
-          </h1>
-          <p className="text-sm text-zinc-400 leading-relaxed">
-            Live four-member voice panel for IBPS and SBI Probationary Officer interviews.
-          </p>
-        </div>
-
-        {/* Tactile Interactive Candidate Bio / Boarding Pass Setup Card (max-w-2xl mx-auto) */}
-        <div className="max-w-2xl w-full mx-auto rounded-2xl border border-white/[0.08] bg-zinc-900/50 p-5 sm:p-6 backdrop-blur-md shadow-2xl space-y-5">
-          {/* Top Bar of Card */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07] text-xs">
-            {/* Left: Persona Tabs */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-zinc-500 font-medium mr-0.5">Personas:</span>
-              <button
-                type="button"
-                onClick={() => handleApplyPreset(SAMPLE_PROFILES[0])}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer border ${
-                  isPresetActive(SAMPLE_PROFILES[0])
-                    ? 'bg-[#E5B869]/15 text-[#F7E3B5] border-[#E5B869]/35 shadow-xs'
-                    : 'bg-zinc-950/60 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border-zinc-800/80'
-                }`}
-              >
-                Aarav · B.Tech
-              </button>
-              <button
-                type="button"
-                onClick={() => handleApplyPreset(SAMPLE_PROFILES[1])}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer border ${
-                  isPresetActive(SAMPLE_PROFILES[1])
-                    ? 'bg-[#E5B869]/15 text-[#F7E3B5] border-[#E5B869]/35 shadow-xs'
-                    : 'bg-zinc-950/60 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border-zinc-800/80'
-                }`}
-              >
-                Priya · B.Com
-              </button>
-              <button
-                type="button"
-                onClick={() => handleApplyPreset(SAMPLE_PROFILES[2])}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer border ${
-                  isPresetActive(SAMPLE_PROFILES[2])
-                    ? 'bg-[#E5B869]/15 text-[#F7E3B5] border-[#E5B869]/35 shadow-xs'
-                    : 'bg-zinc-950/60 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 border-zinc-800/80'
-                }`}
-              >
-                Rohan · Work-Ex
-              </button>
-            </div>
-
-            {/* Right: Import resume + subtle view toggle */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowResumeDrawer(!showResumeDrawer)}
-                className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-zinc-800/60 transition-colors cursor-pointer text-xs shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-                <span>Import resume</span>
-                {showResumeDrawer ? (
-                  <ChevronUp className="w-3 h-3 text-zinc-500" strokeWidth={1.5} />
-                ) : (
-                  <ChevronDown className="w-3 h-3 text-zinc-500" strokeWidth={1.5} />
-                )}
-              </button>
-
-              <span className="text-zinc-700">|</span>
-
-              <button
-                type="button"
-                onClick={() => setViewMode(viewMode === 'bio' ? 'grid' : 'bio')}
-                className="text-zinc-400 hover:text-zinc-200 flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-zinc-800/60 transition-colors cursor-pointer text-xs shrink-0"
-              >
-                {viewMode === 'bio' ? (
-                  <>
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-                    <span>Edit fields</span>
-                  </>
-                ) : (
-                  <>
-                    <FileText className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-                    <span>Bio view</span>
-                  </>
-                )}
-              </button>
-            </div>
+      {/* Main Centered Container */}
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col justify-center">
+        <div className="space-y-6">
+          {/* Friendly Editorial Hero */}
+          <div className="text-center max-w-lg mx-auto space-y-2">
+            <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#18181B]">
+              Meet your interview board.
+            </h1>
+            <p className="text-sm text-[#52525B] leading-relaxed">
+              Practice live with 4 voice panelists for IBPS &amp; SBI PO. Ready in 5 seconds.
+            </p>
           </div>
 
-          {/* Collapsible Resume Extraction Drawer */}
-          {showResumeDrawer && (
-            <div className="p-3.5 rounded-xl border border-zinc-800/90 bg-zinc-950/70 space-y-2.5 text-xs animate-fade-in">
-              <div className="flex items-center justify-between text-zinc-400">
-                <span className="font-medium text-zinc-300">Paste resume or bio summary:</span>
-                <span className="text-[11px] text-zinc-500">Gemini Flash extraction</span>
-              </div>
-              <textarea
-                rows={3}
-                value={resumeText}
-                onChange={(e) => setResumeText(e.target.value)}
-                placeholder="Paste key bullets or bio here (e.g. 'B.Tech CSE 2024 from MNIT Jaipur, 1 year gap preparing for banking, interested in fintech and chess...')"
-                className="w-full rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none p-2.5 text-xs text-zinc-100 placeholder:text-zinc-600 transition-colors font-sans"
-              />
-              <div className="flex items-center justify-between flex-wrap gap-2 pt-0.5">
+          {/* 4 Illustrated Panelist Cards */}
+          <div className="max-w-3xl mx-auto space-y-2.5 pt-2">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {PANELISTS.map((p) => {
+                const isSelected = profile.drillSeat === p.seat;
+                const isDimmed = Boolean(profile.drillSeat && !isSelected);
+                return (
+                  <button
+                    key={p.seat}
+                    type="button"
+                    onClick={() =>
+                      setProfile((prev) => ({
+                        ...prev,
+                        drillSeat: prev.drillSeat === p.seat ? null : p.seat,
+                      }))
+                    }
+                    className={`group relative rounded-2xl p-3 pt-4 border text-center transition-all duration-150 cursor-pointer hover:-translate-y-1 flex flex-col items-center gap-2 ${
+                      isDimmed ? 'opacity-45 hover:opacity-85' : ''
+                    }`}
+                    style={{
+                      backgroundColor: p.tileBg,
+                      borderColor: isSelected ? p.accentColor : p.tileBorder,
+                      boxShadow: isSelected ? `0 0 0 2px ${p.accentColor}33` : undefined,
+                    }}
+                  >
+                    {/* Speech bubble on hover or active */}
+                    <div
+                      className={`pointer-events-none -mt-7 mb-0.5 px-2.5 py-0.5 rounded-full bg-[#18181B] text-white text-[11px] font-medium shadow-md whitespace-nowrap transition-all duration-150 ${
+                        isSelected
+                          ? 'opacity-100 translate-y-0'
+                          : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
+                      }`}
+                    >
+                      {p.greetingQuote}
+                    </div>
+
+                    <div
+                      className="w-24 h-24 rounded-2xl overflow-hidden shadow-xs border bg-white/60"
+                      style={{ borderColor: isSelected ? p.accentColor : p.tileBorder }}
+                    >
+                      <Image
+                        src={p.avatarSrc}
+                        alt={p.name}
+                        width={112}
+                        height={112}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+
+                    <div className="leading-tight">
+                      <div className="font-display font-bold text-sm text-[#18181B]">
+                        {p.shortName}
+                      </div>
+                      <div className="text-[11px] font-semibold" style={{ color: p.accentColor }}>
+                        {isSelected ? '1-on-1 Drill' : p.shortRole}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedPanelist && (
+              <div className="flex justify-center">
                 <button
                   type="button"
-                  onClick={handleAutoFillFromResume}
-                  disabled={isParsingResume}
-                  className="px-3 py-1.5 rounded-lg bg-zinc-200 hover:bg-white text-zinc-950 font-medium text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  onClick={() => setProfile((prev) => ({ ...prev, drillSeat: null }))}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[11px] font-medium text-[#52525B] hover:text-[#18181B] transition-colors cursor-pointer"
                 >
-                  {isParsingResume ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.5} />
+                  <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+                  <span>Reset to full 4-member board</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Ultra-Low-Friction Quick-Start Pill Bar */}
+          <form onSubmit={handleEnterInterview} className="max-w-2xl mx-auto space-y-3">
+            <div className="rounded-2xl border border-[#E4E4E7] bg-white p-2 shadow-[0_8px_30px_rgba(24,24,27,0.07)] flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <input
+                type="text"
+                required
+                aria-label="Your name"
+                value={profile.name}
+                onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                placeholder="Your name"
+                className="flex-1 min-w-[140px] px-3.5 py-2 text-sm font-medium text-[#18181B] placeholder:text-[#A1A1AA] bg-transparent focus:outline-none rounded-xl hover:bg-[#FAFAFA] focus:bg-[#FAFAFA] transition-colors"
+              />
+
+              <div className="flex items-center p-1 rounded-xl bg-[#F4F4F5] text-xs font-medium shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProfile((prev) => ({
+                      ...prev,
+                      targetExam: 'IBPS PO',
+                      preferredBank:
+                        prev.preferredBank === 'State Bank of India' || !prev.preferredBank
+                          ? 'Bank of Baroda'
+                          : prev.preferredBank,
+                    }))
+                  }
+                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                    profile.targetExam === 'IBPS PO'
+                      ? 'bg-white text-[#18181B] shadow-2xs font-semibold'
+                      : 'text-[#71717A] hover:text-[#18181B]'
+                  }`}
+                >
+                  IBPS PO
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProfile((prev) => ({
+                      ...prev,
+                      targetExam: 'SBI PO',
+                      preferredBank: 'State Bank of India',
+                    }))
+                  }
+                  className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                    profile.targetExam === 'SBI PO'
+                      ? 'bg-white text-[#18181B] shadow-2xs font-semibold'
+                      : 'text-[#71717A] hover:text-[#18181B]'
+                  }`}
+                >
+                  SBI PO
+                </button>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isPreparing}
+                className="px-5 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-semibold shadow-[0_2px_0_#000] active:translate-y-0.5 transition cursor-pointer shrink-0 whitespace-nowrap flex items-center gap-1.5 disabled:opacity-55"
+              >
+                {isPreparing ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.75} />
+                    <span>Preparing panel...</span>
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {selectedPanelist
+                        ? `Practice with ${selectedPanelist.shortName}`
+                        : 'Start Interview'}
+                    </span>
+                    <ArrowRight className="w-4 h-4" strokeWidth={2} />
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Preparation status message */}
+            {isPreparing && (
+              <p className="text-xs text-[#52525B] text-center animate-pulse">
+                {preparationStep}
+              </p>
+            )}
+
+            {/* Calm Progressive Disclosure Row: Summary Chips + Edit DAF + Board Settings */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+              <div className="flex items-center flex-wrap gap-1.5">
+                {[
+                  profile.degree || 'Degree',
+                  profile.hometown || 'Hometown',
+                  profile.preferredBank || 'Any PSU Bank',
+                  `${profile.sessionMode === 'quick' ? '8m' : '15m'} · ${profile.languagePref}`,
+                ].map((chip, idx) => (
+                  <span
+                    key={idx}
+                    className="px-2.5 py-1 rounded-full bg-[#F4F4F5] text-[#3F3F46] text-[11px] font-medium capitalize"
+                  >
+                    {chip}
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowDafDrawer((prev) => !prev)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    showDafDrawer
+                      ? 'bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE]'
+                      : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'
+                  }`}
+                >
+                  <FileText className="w-3 h-3" strokeWidth={1.75} />
+                  <span>Edit DAF</span>
+                  {showDafDrawer ? (
+                    <ChevronUp className="w-3 h-3" strokeWidth={1.75} />
                   ) : (
-                    <Sparkles className="w-3.5 h-3.5 text-zinc-800" strokeWidth={1.5} />
+                    <ChevronDown className="w-3 h-3" strokeWidth={1.75} />
                   )}
-                  <span>{isParsingResume ? 'Extracting...' : 'Extract with Gemini Flash'}</span>
                 </button>
 
-                {resumeParseSuccess && (
-                  <span className="text-xs text-emerald-400 flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    Profile updated
-                  </span>
-                )}
-                {resumeError && (
-                  <span className="text-xs text-rose-400 flex items-center gap-1">
-                    <AlertCircle className="w-3.5 h-3.5" strokeWidth={1.5} />
-                    {resumeError}
-                  </span>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setShowBoardSettings((prev) => !prev)}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                    showBoardSettings
+                      ? 'bg-[#EEF2FF] text-[#4F46E5] border border-[#C7D2FE]'
+                      : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3 h-3" strokeWidth={1.75} />
+                  <span>Board settings</span>
+                  {showBoardSettings ? (
+                    <ChevronUp className="w-3 h-3" strokeWidth={1.75} />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" strokeWidth={1.75} />
+                  )}
+                </button>
               </div>
             </div>
-          )}
 
-          {/* Form wrapper */}
-          <form onSubmit={handleEnterInterview} className="space-y-5">
-            {viewMode === 'bio' ? (
-              /* Mad-Libs / Boarding Pass View */
-              <div className="space-y-3">
-                {/* Boarding Pass Micro-Header */}
-                <div className="flex items-center justify-between px-1 text-[11px] font-mono uppercase tracking-wider text-zinc-500">
+            {/* Expandable Edit DAF Drawer (Presets + Resume Import + Bio/Grid Forms) */}
+            {showDafDrawer && (
+              <div className="rounded-2xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 sm:p-5 space-y-4 animate-fade-in">
+                {/* Drawer Header: Sample Presets + Import Resume + View Mode */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E4E4E7] text-xs">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[#71717A] font-medium mr-0.5">Sample DAF:</span>
+                    {[
+                      { sample: SAMPLE_PROFILES[0], label: 'Ankit · B.Tech' },
+                      { sample: SAMPLE_PROFILES[1], label: 'Pooja · B.Com' },
+                      { sample: SAMPLE_PROFILES[2], label: 'Nikhil · Work-Ex' },
+                    ].map(({ sample, label }) => {
+                      const active = isPresetActive(sample);
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => handleApplyPreset(sample)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer border ${
+                            active
+                              ? 'bg-[#EEF2FF] text-[#4F46E5] border-[#C7D2FE]'
+                              : 'bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] border-[#E4E4E7]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <div className="flex items-center gap-2">
-                    <Ticket className="w-3.5 h-3.5 text-zinc-400" strokeWidth={1.5} />
-                    <span className="text-zinc-300 font-medium">Candidate Boarding Pass · Admit Card</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-zinc-400">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                    <span>Boardroom 04</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowResumeDrawer(!showResumeDrawer)}
+                      className="text-[#4F46E5] hover:text-[#4338CA] font-medium flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[#EEF2FF] transition-colors cursor-pointer text-xs"
+                    >
+                      <Upload className="w-3.5 h-3.5" strokeWidth={1.75} />
+                      <span>Import resume</span>
+                    </button>
+
+                    <span className="text-[#E4E4E7]">|</span>
+
+                    <button
+                      type="button"
+                      onClick={() => setViewMode(viewMode === 'bio' ? 'grid' : 'bio')}
+                      className="text-[#52525B] hover:text-[#18181B] font-medium flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-white transition-colors cursor-pointer text-xs"
+                    >
+                      {viewMode === 'bio' ? (
+                        <>
+                          <SlidersHorizontal className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          <span>Edit fields</span>
+                        </>
+                      ) : (
+                        <>
+                          <FileText className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          <span>Bio view</span>
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
 
-                {/* Natural-Language Mad-Libs Paragraph */}
-                <div className="text-[17px] md:text-[19px] leading-[2.1] text-zinc-400 font-normal p-6 rounded-xl bg-zinc-950/60 border border-white/[0.06]">
-                  <span>I&apos;m </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      required
-                      value={profile.name}
-                      onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                      placeholder="Candidate name"
-                      size={Math.max(profile.name.length || 14, 4)}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
+                {/* Collapsible Resume Extraction Box */}
+                {showResumeDrawer && (
+                  <div className="p-3.5 rounded-xl border border-[#E4E4E7] bg-white space-y-2.5 text-xs animate-fade-in">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#18181B]">Paste resume or bio summary</span>
+                      <span className="text-[11px] text-[#71717A]">
+                        Autofills degree, hometown &amp; highlights
+                      </span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={resumeText}
+                      onChange={(e) => setResumeText(e.target.value)}
+                      placeholder="Paste key bullets or bio here (e.g. 'B.Tech CSE 2024 from IET Lucknow, 1 year gap preparing for banking, interested in fintech and chess...')"
+                      className="w-full rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none p-2.5 text-xs text-[#18181B] placeholder:text-[#A1A1AA] transition-colors font-sans"
                     />
-                  </span>
-                  <span>, preparing for the </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <select
-                      value={profile.targetExam}
-                      onChange={(e) => setProfile({ ...profile, targetExam: e.target.value as 'IBPS PO' | 'SBI PO' })}
-                      className="bg-transparent text-[#F7E3B5] font-medium focus:outline-none cursor-pointer pr-1 text-[16px] md:text-[18px]"
-                    >
-                      <option value="IBPS PO" className="bg-zinc-900 text-zinc-100">IBPS PO</option>
-                      <option value="SBI PO" className="bg-zinc-900 text-zinc-100">SBI PO</option>
-                    </select>
-                  </span>
-                  <span> interview. I graduated in </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      value={profile.graduationYear}
-                      onChange={(e) => setProfile({ ...profile, graduationYear: e.target.value })}
-                      placeholder="2024"
-                      size={Math.max(profile.graduationYear.length || 4, 4)}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium font-mono"
-                    />
-                  </span>
-                  <span> with a </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      required
-                      value={profile.degree}
-                      onChange={(e) => setProfile({ ...profile, degree: e.target.value })}
-                      placeholder="B.Tech"
-                      size={Math.max(profile.degree.length || 6, 4)}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
-                    />
-                  </span>
-                  <span> in </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      required
-                      value={profile.stream}
-                      onChange={(e) => setProfile({ ...profile, stream: e.target.value })}
-                      placeholder="Computer Science & Engineering"
-                      size={Math.min(32, Math.max(profile.stream.length || 18, 8))}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
-                    />
-                  </span>
-                  <span> and come from </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      required
-                      value={profile.hometown}
-                      onChange={(e) => setProfile({ ...profile, hometown: e.target.value })}
-                      placeholder="Jaipur"
-                      size={Math.max(profile.hometown.length || 6, 4)}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
-                    />
-                  </span>
-                  <span>, </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      required
-                      value={profile.state}
-                      onChange={(e) => setProfile({ ...profile, state: e.target.value })}
-                      placeholder="Rajasthan"
-                      size={Math.max(profile.state.length || 9, 4)}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
-                    />
-                  </span>
-                  <span>. Currently </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <select
-                      value={profile.careerStatus}
-                      onChange={(e) => setProfile({ ...profile, careerStatus: e.target.value as 'fresher' | 'gap' | 'working' })}
-                      className="bg-transparent text-[#F7E3B5] font-medium focus:outline-none cursor-pointer pr-1 text-[16px] md:text-[18px]"
-                    >
-                      <option value="fresher" className="bg-zinc-900 text-zinc-100">a fresher</option>
-                      <option value="gap" className="bg-zinc-900 text-zinc-100">on a gap year</option>
-                      <option value="working" className="bg-zinc-900 text-zinc-100">working</option>
-                    </select>
-                  </span>
-                  <span> (</span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      value={profile.gapOrWorkDetails}
-                      onChange={(e) => setProfile({ ...profile, gapOrWorkDetails: e.target.value })}
-                      placeholder="e.g. 1-year exam preparation"
-                      size={Math.min(38, Math.max(profile.gapOrWorkDetails.length || 18, 8))}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
-                    />
-                  </span>
-                  <span>), and outside work I enjoy </span>
-                  <span className="inline-block bg-[#E5B869]/[0.08] hover:bg-[#E5B869]/[0.14] focus-within:bg-[#E5B869]/[0.16] focus-within:ring-1 focus-within:ring-[#E5B869]/50 text-[#F7E3B5] font-medium px-2.5 py-0.5 mx-0.5 rounded-md border border-[#E5B869]/25 transition align-baseline">
-                    <input
-                      type="text"
-                      value={profile.hobbies}
-                      onChange={(e) => setProfile({ ...profile, hobbies: e.target.value })}
-                      placeholder="e.g. Chess, reading, fintech"
-                      size={Math.min(36, Math.max(profile.hobbies.length || 18, 8))}
-                      className="bg-transparent text-[#F7E3B5] placeholder:text-zinc-500 focus:outline-none text-[16px] md:text-[18px] font-medium"
-                    />
-                  </span>
-                  <span>.</span>
-                </div>
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleAutoFillFromResume}
+                        disabled={isParsingResume}
+                        className="px-3.5 py-1.5 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {isParsingResume && (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.75} />
+                        )}
+                        <span>{isParsingResume ? 'Autofilling...' : 'Autofill from resume'}</span>
+                      </button>
+
+                      {resumeParseSuccess && (
+                        <span className="text-xs text-[#0D9488] font-medium flex items-center gap-1">
+                          <Check className="w-3.5 h-3.5" strokeWidth={2} />
+                          Profile updated
+                        </span>
+                      )}
+                      {resumeError && (
+                        <span className="text-xs text-[#E11D48] flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          {resumeError}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {viewMode === 'bio' ? (
+                  <div className="text-[15px] sm:text-[16px] leading-[2.1] text-[#52525B] font-normal p-4 rounded-xl bg-white border border-[#E4E4E7]">
+                    <span>I&apos;m </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        required
+                        aria-label="Candidate full name"
+                        value={profile.name}
+                        onChange={(e) => setProfile({ ...profile, name: e.target.value })}
+                        placeholder="Candidate name"
+                        size={Math.max(profile.name.length || 14, 4)}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span>, targeting </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <select
+                        aria-label="Target exam"
+                        value={profile.targetExam}
+                        onChange={(e) => {
+                          const exam = e.target.value as 'IBPS PO' | 'SBI PO';
+                          setProfile((prev) => ({
+                            ...prev,
+                            targetExam: exam,
+                            preferredBank:
+                              exam === 'SBI PO'
+                                ? 'State Bank of India'
+                                : prev.preferredBank || 'Bank of Baroda',
+                          }));
+                        }}
+                        className="daf-inline-field bg-transparent text-[#18181B] font-semibold focus:outline-none cursor-pointer pr-1 text-[15px]"
+                      >
+                        <option value="IBPS PO">IBPS PO</option>
+                        <option value="SBI PO">SBI PO</option>
+                      </select>
+                    </span>
+                    <span> (top preference: </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <select
+                        aria-label="Preferred bank"
+                        value={profile.preferredBank || ''}
+                        onChange={(e) => setProfile({ ...profile, preferredBank: e.target.value })}
+                        className="daf-inline-field bg-transparent text-[#18181B] font-semibold focus:outline-none cursor-pointer pr-1 text-[15px]"
+                      >
+                        <option value="">Any PSU Bank</option>
+                        {PSU_BANK_OPTIONS.map((bank) => (
+                          <option key={bank} value={bank}>
+                            {bank}
+                          </option>
+                        ))}
+                      </select>
+                    </span>
+                    <span>). Graduated in </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        aria-label="Graduation year"
+                        value={profile.graduationYear}
+                        onChange={(e) => setProfile({ ...profile, graduationYear: e.target.value })}
+                        placeholder="2024"
+                        size={Math.max(profile.graduationYear.length || 4, 4)}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold font-mono"
+                      />
+                    </span>
+                    <span> with a </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        required
+                        aria-label="Degree"
+                        value={profile.degree}
+                        onChange={(e) => setProfile({ ...profile, degree: e.target.value })}
+                        placeholder="B.Tech"
+                        size={Math.max(profile.degree.length || 6, 4)}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span> in </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        required
+                        aria-label="Academic stream or major"
+                        value={profile.stream}
+                        onChange={(e) => setProfile({ ...profile, stream: e.target.value })}
+                        placeholder="Computer Science & Engineering"
+                        size={Math.min(32, Math.max(profile.stream.length || 18, 8))}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span> from </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        required
+                        aria-label="Hometown"
+                        value={profile.hometown}
+                        onChange={(e) => setProfile({ ...profile, hometown: e.target.value })}
+                        placeholder="Lucknow"
+                        size={Math.max(profile.hometown.length || 6, 4)}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span>, </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        required
+                        aria-label="State"
+                        value={profile.state}
+                        onChange={(e) => setProfile({ ...profile, state: e.target.value })}
+                        placeholder="Uttar Pradesh"
+                        size={Math.max(profile.state.length || 9, 4)}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span>. Currently </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <select
+                        aria-label="Current career status"
+                        value={profile.careerStatus}
+                        onChange={(e) =>
+                          setProfile({
+                            ...profile,
+                            careerStatus: e.target.value as 'fresher' | 'gap' | 'working',
+                          })
+                        }
+                        className="daf-inline-field bg-transparent text-[#18181B] font-semibold focus:outline-none cursor-pointer pr-1 text-[15px]"
+                      >
+                        <option value="fresher">a fresher</option>
+                        <option value="gap">on a gap year</option>
+                        <option value="working">working</option>
+                      </select>
+                    </span>
+                    <span> (</span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        aria-label="Work or gap year details"
+                        value={profile.gapOrWorkDetails}
+                        onChange={(e) =>
+                          setProfile({ ...profile, gapOrWorkDetails: e.target.value })
+                        }
+                        placeholder="e.g. 1-year exam preparation"
+                        size={Math.min(38, Math.max(profile.gapOrWorkDetails.length || 18, 8))}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span>), and outside work I enjoy </span>
+                    <span className="inline-block border-b-2 border-[#C7D2FE] bg-[#EEF2FF]/70 hover:bg-[#EEF2FF] focus-within:border-[#4F46E5] rounded-t px-1.5 py-0.5 mx-0.5 transition align-baseline">
+                      <input
+                        type="text"
+                        aria-label="Hobbies and interests"
+                        value={profile.hobbies}
+                        onChange={(e) => setProfile({ ...profile, hobbies: e.target.value })}
+                        placeholder="e.g. Chess, reading, fintech"
+                        size={Math.min(36, Math.max(profile.hobbies.length || 18, 8))}
+                        className="daf-inline-field bg-transparent text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none text-[15px] font-semibold"
+                      />
+                    </span>
+                    <span>.</span>
+                  </div>
+                ) : (
+                  <div className="space-y-3 animate-fade-in">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Preferred Bank</label>
+                        <select
+                          value={profile.preferredBank || ''}
+                          onChange={(e) => setProfile({ ...profile, preferredBank: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        >
+                          <option value="">Any Public Sector Bank</option>
+                          {PSU_BANK_OPTIONS.map((bank) => (
+                            <option key={bank} value={bank}>
+                              {bank}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Experience Status</label>
+                        <div className="grid grid-cols-3 gap-1 p-1 bg-white border border-[#E4E4E7] rounded-xl h-[34px] items-center">
+                          {(
+                            [
+                              { id: 'fresher', label: 'Fresher' },
+                              { id: 'gap', label: 'Gap year' },
+                              { id: 'working', label: 'Working' },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => setProfile({ ...profile, careerStatus: item.id })}
+                              className={`h-full text-[11px] rounded-lg transition-colors cursor-pointer ${
+                                profile.careerStatus === item.id
+                                  ? 'bg-[#EEF2FF] text-[#4F46E5] font-semibold'
+                                  : 'text-[#52525B] hover:text-[#18181B]'
+                              }`}
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Degree</label>
+                        <input
+                          type="text"
+                          required
+                          value={profile.degree}
+                          onChange={(e) => setProfile({ ...profile, degree: e.target.value })}
+                          placeholder="B.Tech"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Stream / Major</label>
+                        <input
+                          type="text"
+                          required
+                          value={profile.stream}
+                          onChange={(e) => setProfile({ ...profile, stream: e.target.value })}
+                          placeholder="CSE"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        />
+                      </div>
+
+                      <div className="space-y-1 col-span-2 sm:col-span-1">
+                        <label className="text-xs font-medium text-[#52525B]">Year</label>
+                        <input
+                          type="text"
+                          value={profile.graduationYear}
+                          onChange={(e) => setProfile({ ...profile, graduationYear: e.target.value })}
+                          placeholder="2024"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B] font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Hometown</label>
+                        <input
+                          type="text"
+                          required
+                          value={profile.hometown}
+                          onChange={(e) => setProfile({ ...profile, hometown: e.target.value })}
+                          placeholder="Lucknow"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">State</label>
+                        <input
+                          type="text"
+                          required
+                          value={profile.state}
+                          onChange={(e) => setProfile({ ...profile, state: e.target.value })}
+                          placeholder="Uttar Pradesh"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Work or gap details</label>
+                        <input
+                          type="text"
+                          value={profile.gapOrWorkDetails}
+                          onChange={(e) =>
+                            setProfile({ ...profile, gapOrWorkDetails: e.target.value })
+                          }
+                          placeholder="1-year preparation gap"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="text-xs font-medium text-[#52525B]">Hobbies &amp; interests</label>
+                        <input
+                          type="text"
+                          value={profile.hobbies}
+                          onChange={(e) => setProfile({ ...profile, hobbies: e.target.value })}
+                          placeholder="Chess, fintech trends"
+                          className="w-full px-3 py-2 rounded-xl bg-white border border-[#E4E4E7] focus:border-[#4F46E5] focus:outline-none text-xs text-[#18181B]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
-            ) : (
-              /* Traditional 4-Row Grid View */
-              <div className="space-y-4 animate-fade-in">
-                {/* Row 1: Full name + Exam */}
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <div className="flex-1 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Full name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={profile.name}
-                      onChange={(e) => setProfile({ ...profile, name: e.target.value })}
-                      placeholder="e.g. Aman Sharma"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
+            )}
 
-                  <div className="space-y-1 sm:w-44">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Exam
-                    </label>
-                    <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-950 border border-zinc-800 rounded-lg h-[38px] items-center">
+            {/* Expandable Board Settings Drawer */}
+            {showBoardSettings && (
+              <div className="rounded-2xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs animate-fade-in">
+                {/* Language */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-[#52525B] block">Language</span>
+                  <div className="flex items-center p-1 bg-white border border-[#E4E4E7] rounded-xl">
+                    {(['english', 'hinglish', 'hindi'] as const).map((lang) => (
                       <button
+                        key={lang}
                         type="button"
-                        onClick={() => setProfile({ ...profile, targetExam: 'IBPS PO' })}
-                        className={`h-full text-xs rounded transition-colors cursor-pointer ${
-                          profile.targetExam === 'IBPS PO'
-                            ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                            : 'text-zinc-400 hover:text-zinc-200'
+                        onClick={() => setProfile({ ...profile, languagePref: lang })}
+                        className={`flex-1 px-2 py-1 rounded-lg capitalize transition-colors cursor-pointer ${
+                          profile.languagePref === lang
+                            ? 'bg-[#18181B] text-white font-semibold'
+                            : 'text-[#52525B] hover:text-[#18181B]'
                         }`}
                       >
-                        IBPS PO
+                        {lang}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setProfile({ ...profile, targetExam: 'SBI PO' })}
-                        className={`h-full text-xs rounded transition-colors cursor-pointer ${
-                          profile.targetExam === 'SBI PO'
-                            ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        SBI PO
-                      </button>
-                    </div>
+                    ))}
                   </div>
                 </div>
 
-                {/* Row 2: Education (Degree + Stream/Major + Year) */}
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <div className="sm:w-28 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Degree
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={profile.degree}
-                      onChange={(e) => setProfile({ ...profile, degree: e.target.value })}
-                      placeholder="B.Tech"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
-
-                  <div className="flex-1 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Stream / Major
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={profile.stream}
-                      onChange={(e) => setProfile({ ...profile, stream: e.target.value })}
-                      placeholder="Computer Science & Engineering"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
-
-                  <div className="sm:w-24 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Year
-                    </label>
-                    <input
-                      type="text"
-                      value={profile.graduationYear}
-                      onChange={(e) => setProfile({ ...profile, graduationYear: e.target.value })}
-                      placeholder="2024"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors font-mono"
-                    />
+                {/* Duration */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-[#52525B] block">Session Length</span>
+                  <div className="flex items-center p-1 bg-white border border-[#E4E4E7] rounded-xl font-mono">
+                    <button
+                      type="button"
+                      onClick={() => setProfile({ ...profile, sessionMode: 'quick' })}
+                      className={`flex-1 px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                        profile.sessionMode === 'quick'
+                          ? 'bg-[#18181B] text-white font-semibold'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      8 min
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProfile({ ...profile, sessionMode: 'full' })}
+                      className={`flex-1 px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                        profile.sessionMode === 'full'
+                          ? 'bg-[#18181B] text-white font-semibold'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      15 min
+                    </button>
                   </div>
                 </div>
 
-                {/* Row 3: Location & Status (Hometown + State + Experience Status) */}
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <div className="flex-1 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Hometown
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={profile.hometown}
-                      onChange={(e) => setProfile({ ...profile, hometown: e.target.value })}
-                      placeholder="Jaipur"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
-
-                  <div className="flex-1 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      State
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={profile.state}
-                      onChange={(e) => setProfile({ ...profile, state: e.target.value })}
-                      placeholder="Rajasthan"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
-
-                  <div className="sm:w-52 space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Experience
-                    </label>
-                    <div className="grid grid-cols-3 gap-1 p-1 bg-zinc-950 border border-zinc-800 rounded-lg h-[38px] items-center">
-                      <button
-                        type="button"
-                        onClick={() => setProfile({ ...profile, careerStatus: 'fresher' })}
-                        className={`h-full text-xs rounded transition-colors cursor-pointer ${
-                          profile.careerStatus === 'fresher'
-                            ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        Fresher
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setProfile({ ...profile, careerStatus: 'gap' })}
-                        className={`h-full text-xs rounded transition-colors cursor-pointer ${
-                          profile.careerStatus === 'gap'
-                            ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        Gap year
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setProfile({ ...profile, careerStatus: 'working' })}
-                        className={`h-full text-xs rounded transition-colors cursor-pointer ${
-                          profile.careerStatus === 'working'
-                            ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                            : 'text-zinc-400 hover:text-zinc-200'
-                        }`}
-                      >
-                        Working
-                      </button>
-                    </div>
+                {/* Board Temperament */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-[#52525B] block">Temperament</span>
+                  <div className="flex items-center p-1 bg-white border border-[#E4E4E7] rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setProfile({ ...profile, boardTemperament: 'standard' })}
+                      className={`flex-1 px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                        (profile.boardTemperament || 'standard') === 'standard'
+                          ? 'bg-[#18181B] text-white font-semibold'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      Standard
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProfile({ ...profile, boardTemperament: 'stress' })}
+                      className={`flex-1 px-2 py-1 rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                        profile.boardTemperament === 'stress'
+                          ? 'bg-[#FFF7ED] text-[#C2410C] border border-[#FED7AA] font-semibold'
+                          : 'text-[#52525B] hover:text-[#18181B]'
+                      }`}
+                    >
+                      <Flame className="w-3 h-3" strokeWidth={1.75} />
+                      <span>Stress Panel</span>
+                    </button>
                   </div>
                 </div>
 
-                {/* Row 4: Context (Work/gap details + Hobbies) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Work or gap details
-                    </label>
-                    <input
-                      type="text"
-                      value={profile.gapOrWorkDetails}
-                      onChange={(e) => setProfile({ ...profile, gapOrWorkDetails: e.target.value })}
-                      placeholder="1-year preparation gap for banking exams"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-[13px] font-medium text-zinc-300">
-                      Hobbies &amp; interests
-                    </label>
-                    <input
-                      type="text"
-                      value={profile.hobbies}
-                      onChange={(e) => setProfile({ ...profile, hobbies: e.target.value })}
-                      placeholder="Chess, fintech trends, cycling"
-                      className="w-full px-3 py-2 rounded-lg bg-zinc-900/70 border border-zinc-800 focus:border-zinc-500 focus:outline-none text-sm text-zinc-100 placeholder:text-zinc-600 transition-colors"
-                    />
-                  </div>
+                {/* Live Current Affairs */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-semibold text-[#52525B] block">Current Affairs</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProfile((prev) => ({
+                        ...prev,
+                        includeCurrentAffairs: prev.includeCurrentAffairs === false,
+                      }))
+                    }
+                    className={`w-full px-3 py-1.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                      profile.includeCurrentAffairs !== false
+                        ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46] font-semibold'
+                        : 'bg-white border-[#E4E4E7] text-[#52525B] hover:text-[#18181B]'
+                    }`}
+                    title="Include Search-grounded recent RBI, banking & economic current affairs"
+                  >
+                    <Newspaper className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>Live News: {profile.includeCurrentAffairs !== false ? 'On' : 'Off'}</span>
+                  </button>
                 </div>
               </div>
             )}
 
             {/* Error Banner */}
             {errorMessage && (
-              <div className="p-3 rounded-lg bg-rose-950/40 border border-rose-800/60 text-xs text-rose-300 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" strokeWidth={1.5} />
+              <div className="p-3 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
                 <span>{errorMessage}</span>
+              </div>
+            )}
+
+            {/* Adaptive Weakness Focus Bar */}
+            {weaknessProfile.summaryLines.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#FEFCE8] border border-[#FDE68A] text-xs text-[#92400E]">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <Target className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" strokeWidth={1.75} />
+                  <span className="text-[11px] leading-relaxed">
+                    <strong className="text-[#78350F] font-semibold">Adaptive Focus:</strong>{' '}
+                    {weaknessProfile.summaryLines[0]}
+                  </span>
+                </div>
+                {weaknessProfile.recommendedDrillSeat && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setProfile((prev) => ({
+                        ...prev,
+                        drillSeat: weaknessProfile.recommendedDrillSeat,
+                      }))
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#FEF3C7] border border-[#FDE68A] text-[#92400E] text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                  >
+                    Drill Seat {weaknessProfile.recommendedDrillSeat}
+                  </button>
+                )}
               </div>
             )}
 
             {/* Smart Round Memory & Past-Question Exclusion Status Bar */}
             {questionHistory.pastQuestions.length > 0 && (
-              <div className="flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-zinc-900/70 border border-[#E5B869]/20 text-xs text-zinc-400">
+              <div className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#52525B]">
                 <div className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#E5B869] shadow-[0_0_8px_rgba(229,184,105,0.6)]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
                   <span>
-                    <strong className="text-zinc-200 font-medium">Round #{questionHistory.roundCount}</strong> ·{' '}
-                    {questionHistory.pastQuestions.length} past questions avoided (fresh panel angles active)
+                    <strong className="text-[#18181B] font-semibold">
+                      Round #{questionHistory.roundCount}
+                    </strong>{' '}
+                    · {questionHistory.pastQuestions.length} past questions avoided
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={handleResetMemory}
-                  className="text-[11px] text-zinc-400 hover:text-[#E5B869] font-mono underline underline-offset-2 transition-colors cursor-pointer"
+                  className="text-[11px] text-[#52525B] hover:text-[#18181B] underline underline-offset-2 transition-colors cursor-pointer"
                 >
-                  [Reset memory]
+                  Reset memory
                 </button>
               </div>
             )}
 
-            {/* Bottom Footer of Card */}
-            <div className="pt-4 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
-              {/* Left: Clean segmented pills for Language & Session */}
-              <div className="flex items-center gap-2.5 flex-wrap">
-                {/* Language pills */}
-                <div className="flex items-center p-0.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setProfile({ ...profile, languagePref: 'english' })}
-                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                      profile.languagePref === 'english'
-                        ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    English
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProfile({ ...profile, languagePref: 'hinglish' })}
-                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                      profile.languagePref === 'hinglish'
-                        ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    Hinglish
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProfile({ ...profile, languagePref: 'hindi' })}
-                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                      profile.languagePref === 'hindi'
-                        ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    Hindi
-                  </button>
-                </div>
-
-                {/* Session Duration pills */}
-                <div className="flex items-center p-0.5 bg-zinc-950 border border-zinc-800 rounded-lg text-xs font-mono">
-                  <button
-                    type="button"
-                    onClick={() => setProfile({ ...profile, sessionMode: 'quick' })}
-                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                      profile.sessionMode === 'quick'
-                        ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    8 min
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProfile({ ...profile, sessionMode: 'full' })}
-                    className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
-                      profile.sessionMode === 'full'
-                        ? 'bg-[#E5B869]/15 text-[#F7E3B5] border border-[#E5B869]/35 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    15 min
-                  </button>
-                </div>
-              </div>
-
-              {/* Right: Signature Warm Brushed Gold primary CTA button */}
-              <button
-                type="submit"
-                disabled={isPreparing}
-                className="px-5 py-2.5 rounded-lg bg-[#E5B869] hover:bg-[#ecd094] text-zinc-950 text-sm font-semibold transition cursor-pointer flex items-center gap-1.5 shadow-[0_0_25px_rgba(229,184,105,0.25)] active:scale-[0.99] disabled:opacity-50"
+            {/* Practice Acknowledgment (persisted in localStorage) */}
+            {!acceptedDisclaimer ? (
+              <div
+                className={`rounded-xl border p-3 transition-colors ${
+                  disclaimerHighlight
+                    ? 'border-[#FDE68A] bg-[#FEFCE8]'
+                    : 'border-[#E4E4E7] bg-[#FAFAFA]'
+                }`}
               >
-                {isPreparing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin text-zinc-950" strokeWidth={1.5} />
-                    <span>Preparing panel...</span>
-                  </>
-                ) : (
-                  <>
-                    <span>Start interview</span>
-                    <ArrowRight className="w-4 h-4" strokeWidth={1.5} />
-                  </>
+                <label
+                  htmlFor="ai-disclaimer-checkbox"
+                  className="flex items-start gap-2.5 cursor-pointer text-[11px] sm:text-xs text-[#52525B] leading-relaxed"
+                >
+                  <input
+                    id="ai-disclaimer-checkbox"
+                    type="checkbox"
+                    checked={acceptedDisclaimer}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setAcceptedDisclaimer(checked);
+                      if (checked) {
+                        setDisclaimerHighlight(false);
+                        localStorage.setItem('ibps_ai_disclaimer_accepted', 'true');
+                        sessionStorage.setItem('ibps_ai_disclaimer_accepted', 'true');
+                      } else {
+                        localStorage.removeItem('ibps_ai_disclaimer_accepted');
+                        sessionStorage.removeItem('ibps_ai_disclaimer_accepted');
+                      }
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-[#D4D4D8] bg-white accent-[#4F46E5] shrink-0 cursor-pointer"
+                  />
+                  <span>
+                    I understand <strong className="text-[#18181B]">Merit</strong> is an independent AI
+                    practice platform (not affiliated with IBPS, SBI, or RBI) and will verify figures
+                    with official sources.{' '}
+                    <Link href="/terms" className="text-[#4F46E5] hover:underline font-medium">
+                      Terms
+                    </Link>{' '}
+                    ·{' '}
+                    <Link href="/privacy" className="text-[#4F46E5] hover:underline font-medium">
+                      Privacy
+                    </Link>
+                  </span>
+                </label>
+                {disclaimerHighlight && (
+                  <p className="mt-1.5 pl-6 text-[11px] text-[#B45309] flex items-center gap-1.5">
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                    <span>Please tick the acknowledgment above before starting.</span>
+                  </p>
                 )}
-              </button>
-            </div>
-
-            {/* Preparation step text */}
-            {isPreparing && (
-              <p className="text-xs text-zinc-400 text-center animate-pulse pt-1">
-                {preparationStep}
+              </div>
+            ) : (
+              <p className="text-[11px] text-[#71717A] text-center">
+                Independent AI practice simulation ·{' '}
+                <Link href="/terms" className="hover:text-[#18181B] underline underline-offset-2">
+                  Terms
+                </Link>{' '}
+                ·{' '}
+                <Link href="/privacy" className="hover:text-[#18181B] underline underline-offset-2">
+                  Privacy
+                </Link>
               </p>
             )}
           </form>
         </div>
-
-        {/* Subtle 1-line footnote below card */}
-        <p className="text-center text-xs text-zinc-500 font-normal mt-4">
-          Panel: R.K. Deshmukh (Chairman) · S. Narayanan (RBI) · Dr. K. Verma (Economy) · R. Rao (HR)
-        </p>
       </main>
+
+      <SiteFooter />
 
       {/* API Key Modal */}
       {apiKeyModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-zinc-900 p-6 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-[#18181B]/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#E4E4E7] bg-white text-[#18181B] p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-zinc-100 text-sm font-medium">
-                <Key className="w-4 h-4 text-zinc-400" strokeWidth={1.5} />
+              <div className="flex items-center gap-2 text-[#18181B] text-sm font-display font-bold">
+                <Key className="w-4 h-4 text-[#4F46E5]" strokeWidth={1.75} />
                 <span>Gemini API Key</span>
               </div>
               <button
                 onClick={() => setApiKeyModalOpen(false)}
-                className="text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
+                className="text-[#71717A] hover:text-[#18181B] transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" strokeWidth={1.5} />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
-            <p className="text-xs text-zinc-400 leading-relaxed font-sans">
+            <p className="text-xs text-[#52525B] leading-relaxed font-sans">
               Enter your Gemini API key below. If omitted, the server environment key will be used.
               Saved only inside your local browser storage.
             </p>
 
             <div className="space-y-1.5">
-              <label className="text-[13px] font-medium text-zinc-300">
-                Key String
-              </label>
+              <label className="text-xs font-medium text-[#18181B]">Key String</label>
               <input
                 type="password"
                 value={geminiApiKey}
                 onChange={(e) => setGeminiApiKey(e.target.value)}
                 placeholder="AIzaSy..."
-                className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-zinc-500 font-mono"
+                className="w-full px-3 py-2 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#4F46E5] font-mono"
               />
             </div>
 
@@ -908,14 +1255,14 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => setApiKeyModalOpen(false)}
-                className="px-3 py-1.5 rounded-lg text-xs text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+                className="px-3 py-1.5 rounded-lg text-xs text-[#52525B] hover:text-[#18181B] transition-colors cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleSaveApiKey}
-                className="px-4 py-1.5 rounded-lg bg-white text-zinc-950 hover:bg-zinc-200 font-medium text-xs transition-colors cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-[#18181B] text-white hover:bg-[#27272A] font-semibold text-xs transition-colors cursor-pointer"
               >
                 Save Key
               </button>
@@ -926,85 +1273,217 @@ export default function HomePage() {
 
       {/* Key Saved Toast */}
       {keySavedToast && (
-        <div className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-100 text-xs shadow-xl flex items-center gap-2">
-          <Check className="w-4 h-4 text-emerald-400" strokeWidth={1.5} />
+        <div className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl bg-[#18181B] text-white text-xs shadow-xl flex items-center gap-2">
+          <Check className="w-4 h-4 text-[#34D399]" strokeWidth={2} />
           <span>API Key saved locally.</span>
+        </div>
+      )}
+
+      {/* Attempt History Modal */}
+      {historyModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#18181B]/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-[#E4E4E7] bg-white text-[#18181B] p-6 space-y-4 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 text-[#18181B] text-sm font-display font-bold">
+                <History className="w-4 h-4 text-[#4F46E5]" strokeWidth={1.75} />
+                <span>Saved Practice Attempts ({attemptHistory.length})</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryModalOpen(false)}
+                className="text-[#71717A] hover:text-[#18181B] transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            {attemptHistory.length === 0 ? (
+              <div className="py-12 text-center space-y-2 text-xs text-[#52525B]">
+                <p className="text-[#18181B] font-semibold">No completed attempts saved yet.</p>
+                <p className="text-[#71717A]">
+                  Finish an interview or focused seat drill to track your score trajectory and review
+                  model answers anytime.
+                </p>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto pr-1 space-y-2.5">
+                {attemptHistory.map((attempt, idx) => {
+                  const prev = attemptHistory[idx + 1];
+                  const delta = prev ? attempt.overallScore - prev.overallScore : null;
+                  return (
+                    <div
+                      key={attempt.id}
+                      className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-[#18181B]">
+                            {attempt.candidateName}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-[#E4E4E7] text-[10px] font-mono text-[#18181B]">
+                            {attempt.targetExam}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-[#E4E4E7] text-[10px] font-mono text-[#52525B]">
+                            {attempt.drillSeat ? `Seat ${attempt.drillSeat} Drill` : 'Full Board'}
+                          </span>
+                          {attempt.boardTemperament === 'stress' && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#FFF7ED] border border-[#FED7AA] text-[10px] font-mono text-[#C2410C]">
+                              Stress
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[#71717A] font-mono">
+                          {new Date(attempt.timestamp).toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}{' '}
+                          · {attempt.verdict}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right">
+                          <div className="flex items-baseline justify-end gap-1.5">
+                            <span className="text-lg font-mono font-bold text-[#18181B] tabular-nums">
+                              {attempt.overallScore}
+                            </span>
+                            <span className="text-[11px] text-[#71717A] font-mono">/100</span>
+                            {delta !== null && delta !== 0 && (
+                              <span
+                                className={`text-[11px] font-mono font-semibold ${
+                                  delta > 0 ? 'text-[#0D9488]' : 'text-[#E11D48]'
+                                }`}
+                              >
+                                {delta > 0 ? `+${delta}` : delta}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenPastAttempt(attempt)}
+                          className="px-3 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition-colors cursor-pointer"
+                        >
+                          Open Report
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-[#E4E4E7] flex items-center justify-between shrink-0">
+              {attemptHistory.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={handleClearAttemptHistory}
+                  className="px-3 py-1.5 rounded-lg bg-[#FAFAFA] hover:bg-[#FFF1F2] border border-[#E4E4E7] hover:border-[#FECDD3] text-[#52525B] hover:text-[#E11D48] text-xs transition-colors cursor-pointer flex items-center gap-1.5"
+                >
+                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Clear History</span>
+                </button>
+              ) : (
+                <div />
+              )}
+              <button
+                type="button"
+                onClick={() => setHistoryModalOpen(false)}
+                className="px-4 py-1.5 rounded-xl bg-[#F4F4F5] hover:bg-[#E4E4E7] text-xs font-semibold text-[#18181B] transition-colors cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
       {/* RBI Reference Modal */}
       {cheatSheetOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-white/[0.08] bg-zinc-900 p-6 space-y-4 shadow-2xl overflow-hidden">
+        <div className="fixed inset-0 z-50 bg-[#18181B]/40 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl border border-[#E4E4E7] bg-white text-[#18181B] p-6 space-y-4 shadow-2xl overflow-hidden">
             <div className="flex items-center justify-between shrink-0">
-              <div className="flex items-center gap-2 text-zinc-100 text-sm font-medium">
-                <BookOpen className="w-4 h-4 text-zinc-400" strokeWidth={1.5} />
+              <div className="flex items-center gap-2 text-[#18181B] text-sm font-display font-bold">
+                <BookOpen className="w-4 h-4 text-[#4F46E5]" strokeWidth={1.75} />
                 <span>RBI &amp; Banking Standards (2026 Reference)</span>
               </div>
               <button
                 onClick={() => setCheatSheetOpen(false)}
-                className="text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
+                className="text-[#71717A] hover:text-[#18181B] transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" strokeWidth={1.5} />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto pr-2 space-y-3 text-xs text-zinc-300 leading-relaxed font-sans">
-              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-xs font-semibold text-zinc-200 block">
+            <div className="flex-1 overflow-y-auto pr-2 space-y-3 text-xs text-[#3F3F46] leading-relaxed font-sans">
+              <div className="p-3 rounded-xl bg-[#FEFCE8] border border-[#FDE68A] text-[#92400E] text-[11px] flex items-start gap-2">
+                <ShieldAlert className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" strokeWidth={1.75} />
+                <span>
+                  Static practice benchmark only — RBI MPC rates change periodically. Always verify
+                  latest figures on rbi.org.in.
+                </span>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] space-y-1">
+                <span className="text-xs font-semibold text-[#18181B] block">
                   Monetary Policy Rates (2026 LAF Corridor)
                 </span>
-                <p className="font-mono text-zinc-400 text-[11px] tabular-nums">
+                <p className="font-mono text-[#52525B] text-[11px] tabular-nums">
                   Repo: 6.50% · SDF: 6.25% · MSF: 6.75% · Bank Rate: 6.75% · CRR: 4.50% · SLR: 18.00%
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-xs font-semibold text-zinc-200 block">
+              <div className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] space-y-1">
+                <span className="text-xs font-semibold text-[#18181B] block">
                   Priority Sector Lending (PSL Norms)
                 </span>
-                <p className="text-zinc-400 text-xs">
+                <p className="text-[#52525B] text-xs">
                   Overall Target: 40% of ANBC. Agriculture: 18% (Small &amp; Marginal Farmers 10%),
                   Micro Enterprises: 7.5%, Weaker Sections: 12%. Deficit diverted to RIDF/NABARD.
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-xs font-semibold text-zinc-200 block">
+              <div className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] space-y-1">
+                <span className="text-xs font-semibold text-[#18181B] block">
                   NPA Norms &amp; Asset Classification
                 </span>
-                <p className="text-zinc-400 text-xs">
+                <p className="text-[#52525B] text-xs">
                   Term loan overdue &gt; 90 days = NPA. SMA-0 (1–30d), SMA-1 (31–60d), SMA-2 (61–90d).
                   Substandard (15% prov), Doubtful D1 (25%), D2 (40%), D3 (100%), Loss (100%).
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-xs font-semibold text-zinc-200 block">
+              <div className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] space-y-1">
+                <span className="text-xs font-semibold text-[#18181B] block">
                   Stressed Asset Recovery &amp; DICGC
                 </span>
-                <p className="text-zinc-400 text-xs">
-                  SARFAESI Act 2002 (collateral enforcement without court &gt; ₹1L), IBC 2016 (NCLT 180+90d),
-                  DRT (&ge; ₹20L), Lok Adalats (&le; ₹20L). DICGC covers up to ₹5,00,000 per depositor.
+                <p className="text-[#52525B] text-xs">
+                  SARFAESI Act 2002 (collateral enforcement without court &gt; ₹1L), IBC 2016 (NCLT
+                  180+90d), DRT (&ge; ₹20L), Lok Adalats (&le; ₹20L). DICGC covers up to ₹5,00,000
+                  per depositor.
                 </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800 space-y-1">
-                <span className="text-xs font-semibold text-zinc-200 block">
+              <div className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] space-y-1">
+                <span className="text-xs font-semibold text-[#18181B] block">
                   Flagship Financial Inclusion Schemes
                 </span>
-                <p className="text-zinc-400 text-xs">
-                  PMJDY (zero balance, RuPay, ₹10,000 OD), PMMY Mudra (Shishu up to ₹50k, Kishore ₹50k–₹5L,
-                  Tarun ₹5L–₹10L/₹20L), PM Vishwakarma (18 trades, ₹15k kit, ₹1L+₹2L @ 5%).
+                <p className="text-[#52525B] text-xs">
+                  PMJDY (zero balance, RuPay, ₹10,000 OD), PMMY Mudra (Shishu up to ₹50k, Kishore
+                  ₹50k–₹5L, Tarun ₹5L–₹10L/₹20L), PM Vishwakarma (18 trades, ₹15k kit, ₹1L+₹2L @
+                  5%).
                 </p>
               </div>
             </div>
 
-            <div className="pt-2 border-t border-zinc-800 flex justify-end shrink-0">
+            <div className="pt-2 border-t border-[#E4E4E7] flex justify-end shrink-0">
               <button
                 type="button"
                 onClick={() => setCheatSheetOpen(false)}
-                className="px-4 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-[#F4F4F5] hover:bg-[#E4E4E7] text-xs font-semibold text-[#18181B] transition-colors cursor-pointer"
               >
                 Close Reference
               </button>

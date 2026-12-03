@@ -75,6 +75,7 @@ export default function HomePage() {
   const [isPreparing, setIsPreparing] = useState(false);
   const [preparationStep, setPreparationStep] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [acceptedDisclaimer, setAcceptedDisclaimer] = useState(false);
   const [disclaimerHighlight, setDisclaimerHighlight] = useState(false);
 
@@ -230,6 +231,7 @@ export default function HomePage() {
   const handleEnterInterview = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
+    setErrorCode(null);
 
     if (!profile.name.trim() || !profile.degree.trim() || !profile.hometown.trim()) {
       setErrorMessage('Please fill in your Name, Degree, and Hometown.');
@@ -278,6 +280,9 @@ export default function HomePage() {
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
+        if (err.code) {
+          setErrorCode(err.code);
+        }
         throw new Error(err.error || 'Failed to generate boardroom dossier');
       }
 
@@ -1112,9 +1117,34 @@ export default function HomePage() {
 
             {/* Error Banner */}
             {errorMessage && (
-              <div className="p-3 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
-                <span>{errorMessage}</span>
+              <div className="p-3 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
+                  <span>{errorMessage}</span>
+                </div>
+                {(errorCode === 'INSUFFICIENT_CREDITS' || errorCode === 'PAID_SEAT_REQUIRED') && (
+                  <div className="flex items-center gap-2 shrink-0">
+                    {profile.drillSeat !== 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfile((prev) => ({ ...prev, drillSeat: 1 }));
+                          setErrorMessage(null);
+                          setErrorCode(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-white border border-[#FECDD3] font-semibold text-[#9F1239] hover:bg-[#FFE4E6] transition cursor-pointer"
+                      >
+                        Switch to Seat 1 Free Drill
+                      </button>
+                    )}
+                    <Link
+                      href="/pricing"
+                      className="font-semibold underline underline-offset-2 text-[#9F1239] hover:text-[#881337]"
+                    >
+                      View Pricing &rarr;
+                    </Link>
+                  </div>
+                )}
               </div>
             )}
 

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
-import { getDb, interviewAttempts } from '@/db';
+import { candidateProfiles, getDb, interviewAttempts } from '@/db';
 import {
   CandidateProfile,
   DeliveryMetrics,
@@ -220,6 +221,7 @@ function cleanJsonString(raw: string): string {
 }
 
 export async function POST(request: Request) {
+  let consumedEvaluationUserId: string | null = null;
   try {
     const { data: session } = await auth.getSession();
     if (!session?.user) {
@@ -326,6 +328,37 @@ export async function POST(request: Request) {
         success: true,
         report: zeroReport,
       });
+    }
+
+    // Server-managed key: atomically consume 1 pending evaluation granted by /api/token
+    if (!customKey) {
+      const db = getDb();
+      const userId = session.user.id;
+      const evalRows = await db
+        .update(candidateProfiles)
+        .set({
+          pendingEvaluations: sql`${candidateProfiles.pendingEvaluations} - 1`,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(candidateProfiles.userId, userId),
+            gt(candidateProfiles.pendingEvaluations, 0)
+          )
+        )
+        .returning({ pendingEvaluations: candidateProfiles.pendingEvaluations });
+
+      if (evalRows.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              'No active interview session found to evaluate. Start an interview session first.',
+            code: 'NO_ACTIVE_SESSION',
+          },
+          { status: 402 }
+        );
+      }
+      consumedEvaluationUserId = userId;
     }
 
     const structuredExchangesText =
@@ -611,6 +644,20 @@ The JSON must adhere to this exact schema:
       report,
     });
   } catch (error: unknown) {
+    if (consumedEvaluationUserId) {
+      try {
+        const db = getDb();
+        await db
+          .update(candidateProfiles)
+          .set({
+            pendingEvaluations: sql`${candidateProfiles.pendingEvaluations} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(candidateProfiles.userId, consumedEvaluationUserId));
+      } catch (refundErr) {
+        console.error('Failed to refund pending evaluation after error:', refundErr);
+      }
+    }
     console.error('Error generating evaluation report:', error);
     const message = error instanceof Error ? error.message : 'Failed to generate interview evaluation report';
     return NextResponse.json({ error: message }, { status: 500 });

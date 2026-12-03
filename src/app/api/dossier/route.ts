@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
+import { candidateProfiles, getDb } from '@/db';
 import {
   CandidateProfile,
   CurrentAffairBrief,
@@ -235,11 +237,139 @@ export async function POST(request: Request) {
     const { client } = getGeminiClient(customKey);
     const body: DossierRequestBody = await request.json();
 
-    // 1. Resume Parsing Action (auto-fill DAF from pasted or uploaded resume)
-    if (body.action === 'parse_resume' || (body.resumeText && !body.profile)) {
+    const isResumeParse =
+      body.action === 'parse_resume' || (Boolean(body.resumeText) && !body.profile);
+
+    if (isResumeParse) {
       if (!body.resumeText?.trim()) {
         return NextResponse.json({ error: 'resumeText is required for parsing' }, { status: 400 });
       }
+    } else if (!body.profile) {
+      return NextResponse.json({ error: 'Candidate profile is required' }, { status: 400 });
+    }
+
+    // Server-managed key: enforce credit eligibility and per-user daily preparation cap
+    if (!customKey) {
+      const db = getDb();
+      const userId = session.user.id;
+
+      await db
+        .insert(candidateProfiles)
+        .values({
+          userId,
+          fullName: session.user.name || null,
+          isPaid: false,
+          drillCredits: 1,
+          fullMockCredits: 0,
+        })
+        .onConflictDoNothing({ target: candidateProfiles.userId });
+
+      const [account] = await db
+        .select({
+          isPaid: candidateProfiles.isPaid,
+          drillCredits: candidateProfiles.drillCredits,
+          fullMockCredits: candidateProfiles.fullMockCredits,
+          creditsExpiresAt: candidateProfiles.creditsExpiresAt,
+        })
+        .from(candidateProfiles)
+        .where(eq(candidateProfiles.userId, userId))
+        .limit(1);
+
+      const hasValidFullCredits =
+        (account?.fullMockCredits ?? 0) > 0 &&
+        (!account?.creditsExpiresAt || account.creditsExpiresAt > new Date());
+      const hasDrillCredits = (account?.drillCredits ?? 0) > 0;
+      const hasPaidAccess = Boolean(account?.isPaid || hasValidFullCredits);
+
+      if (isResumeParse) {
+        if (!hasDrillCredits && !hasValidFullCredits) {
+          return NextResponse.json(
+            {
+              error: 'No practice credits remaining. Upgrade on Pricing to continue.',
+              code: 'INSUFFICIENT_CREDITS',
+            },
+            { status: 402 }
+          );
+        }
+      } else {
+        const drillSeat = body.profile?.drillSeat ?? null;
+        if (!drillSeat) {
+          if (!hasValidFullCredits) {
+            return NextResponse.json(
+              {
+                error:
+                  'No full 4-member board credits remaining. Select Seat 1 (Chairman) for your free screening drill or upgrade on Pricing.',
+                code: 'INSUFFICIENT_CREDITS',
+              },
+              { status: 402 }
+            );
+          }
+        } else if (drillSeat !== 1) {
+          if (!hasPaidAccess) {
+            return NextResponse.json(
+              {
+                error:
+                  'Free Screening is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock other seats.',
+                code: 'PAID_SEAT_REQUIRED',
+              },
+              { status: 402 }
+            );
+          }
+          if (!hasDrillCredits) {
+            return NextResponse.json(
+              {
+                error: 'No screening drill credits remaining. Upgrade on Pricing to continue.',
+                code: 'INSUFFICIENT_CREDITS',
+              },
+              { status: 402 }
+            );
+          }
+        } else if (!hasDrillCredits) {
+          return NextResponse.json(
+            {
+              error: 'Your free screening drill credit has been used. Upgrade on Pricing to continue.',
+              code: 'INSUFFICIENT_CREDITS',
+            },
+            { status: 402 }
+          );
+        }
+      }
+
+      const todayWindow = new Date().toISOString().slice(0, 10);
+      const dailyLimit = hasPaidAccess ? 25 : 3;
+
+      const rateRows = await db
+        .update(candidateProfiles)
+        .set({
+          dossierCallsToday: sql`CASE WHEN ${candidateProfiles.dossierWindowDate} = ${todayWindow} THEN ${candidateProfiles.dossierCallsToday} + 1 ELSE 1 END`,
+          dossierWindowDate: todayWindow,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(candidateProfiles.userId, userId),
+            or(
+              sql`${candidateProfiles.dossierWindowDate} IS DISTINCT FROM ${todayWindow}`,
+              sql`${candidateProfiles.dossierCallsToday} < ${dailyLimit}`
+            )
+          )
+        )
+        .returning({ dossierCallsToday: candidateProfiles.dossierCallsToday });
+
+      if (rateRows.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              'Daily preparation limit reached. Please try again tomorrow or upgrade your pack.',
+            code: 'DAILY_LIMIT_REACHED',
+          },
+          { status: 429 }
+        );
+      }
+    }
+
+    // 1. Resume Parsing Action (auto-fill DAF from pasted or uploaded resume)
+    if (isResumeParse && body.resumeText) {
 
       const prompt = `
 You are an expert HR Analyst for the Institute of Banking Personnel Selection (IBPS / SBI PO).
@@ -287,10 +417,7 @@ ${body.resumeText.slice(0, 10000)}
     }
 
     // 2. Pre-Interview Dossier Generation
-    const profile = body.profile;
-    if (!profile) {
-      return NextResponse.json({ error: 'Candidate profile is required' }, { status: 400 });
-    }
+    const profile = body.profile!;
 
     const roundNumber =
       typeof body.roundNumber === 'number' && body.roundNumber > 0 ? body.roundNumber : 1;

@@ -155,11 +155,14 @@ export async function POST(request: Request) {
     }
 
     const body = (await request.json().catch(() => ({}))) as TokenRequestBody;
-    const isDrill =
-      body.sessionMode === 'drill' ||
-      (typeof body.drillSeat === 'number' &&
-        body.drillSeat >= 1 &&
-        body.drillSeat <= 4);
+    const drillSeat =
+      typeof body.drillSeat === 'number' &&
+      body.drillSeat >= 1 &&
+      body.drillSeat <= 4
+        ? body.drillSeat
+        : null;
+    const isDrill = body.sessionMode === 'drill' || drillSeat !== null;
+    const isPaidSeatRequired = isDrill && drillSeat !== null && drillSeat !== 1;
 
     const customKey = extractApiKeyFromRequest(request);
 
@@ -189,6 +192,7 @@ export async function POST(request: Request) {
       .values({
         userId,
         fullName: session.user.name || null,
+        isPaid: false,
         drillCredits: 1,
         fullMockCredits: 0,
       })
@@ -199,22 +203,33 @@ export async function POST(request: Request) {
           .update(candidateProfiles)
           .set({
             drillCredits: sql`${candidateProfiles.drillCredits} - 1`,
+            pendingEvaluations: sql`${candidateProfiles.pendingEvaluations} + 1`,
             updatedAt: new Date(),
           })
           .where(
             and(
               eq(candidateProfiles.userId, userId),
-              gt(candidateProfiles.drillCredits, 0)
+              gt(candidateProfiles.drillCredits, 0),
+              ...(isPaidSeatRequired
+                ? [
+                    or(
+                      eq(candidateProfiles.isPaid, true),
+                      gt(candidateProfiles.fullMockCredits, 0)
+                    ),
+                  ]
+                : [])
             )
           )
           .returning({
             drillCredits: candidateProfiles.drillCredits,
             fullMockCredits: candidateProfiles.fullMockCredits,
+            pendingEvaluations: candidateProfiles.pendingEvaluations,
           })
       : await db
           .update(candidateProfiles)
           .set({
             fullMockCredits: sql`${candidateProfiles.fullMockCredits} - 1`,
+            pendingEvaluations: sql`${candidateProfiles.pendingEvaluations} + 1`,
             updatedAt: new Date(),
           })
           .where(
@@ -230,18 +245,40 @@ export async function POST(request: Request) {
           .returning({
             drillCredits: candidateProfiles.drillCredits,
             fullMockCredits: candidateProfiles.fullMockCredits,
+            pendingEvaluations: candidateProfiles.pendingEvaluations,
           });
 
     const updatedCredits = decrementedRows[0];
     if (!updatedCredits) {
       const [currentProfile] = await db
         .select({
+          isPaid: candidateProfiles.isPaid,
           drillCredits: candidateProfiles.drillCredits,
           fullMockCredits: candidateProfiles.fullMockCredits,
         })
         .from(candidateProfiles)
         .where(eq(candidateProfiles.userId, userId))
         .limit(1);
+
+      const hasPaidAccess = Boolean(
+        currentProfile?.isPaid || (currentProfile?.fullMockCredits ?? 0) > 0
+      );
+
+      if (isPaidSeatRequired && !hasPaidAccess) {
+        return NextResponse.json(
+          {
+            error:
+              'Free Screening is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock RBI, Economist, and HR specialist drills.',
+            code: 'PAID_SEAT_REQUIRED',
+            requiredMode: 'drill',
+            credits: {
+              drillCredits: currentProfile?.drillCredits ?? 0,
+              fullMockCredits: currentProfile?.fullMockCredits ?? 0,
+            },
+          },
+          { status: 402 }
+        );
+      }
 
       return NextResponse.json(
         {
@@ -289,6 +326,7 @@ export async function POST(request: Request) {
             .update(candidateProfiles)
             .set({
               drillCredits: sql`${candidateProfiles.drillCredits} + 1`,
+              pendingEvaluations: sql`GREATEST(${candidateProfiles.pendingEvaluations} - 1, 0)`,
               updatedAt: new Date(),
             })
             .where(eq(candidateProfiles.userId, userId));
@@ -297,6 +335,7 @@ export async function POST(request: Request) {
             .update(candidateProfiles)
             .set({
               fullMockCredits: sql`${candidateProfiles.fullMockCredits} + 1`,
+              pendingEvaluations: sql`GREATEST(${candidateProfiles.pendingEvaluations} - 1, 0)`,
               updatedAt: new Date(),
             })
             .where(eq(candidateProfiles.userId, userId));

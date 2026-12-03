@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, resolveApiKey } from '@/lib/gemini-server';
 import { PanelSeatId, ResolvedPanelistVoice } from '@/lib/types';
 import {
@@ -6,6 +7,8 @@ import {
   getFallbackPanelistVoices,
 } from '@/lib/voices';
 import { GoogleGenAI } from '@google/genai';
+import { auth } from '@/lib/auth/server';
+import { candidateProfiles, getDb } from '@/db';
 
 const DEFAULT_LIVE_MODEL = 'gemini-4-live';
 const PREFERRED_LIVE_MODELS = [
@@ -28,6 +31,11 @@ const cachedModelsResult = new Map<
     cachedAt: number;
   }
 >();
+
+interface TokenRequestBody {
+  sessionMode?: 'drill' | 'full';
+  drillSeat?: number | null;
+}
 
 async function discoverLiveModels(client: GoogleGenAI): Promise<string[]> {
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -70,91 +78,259 @@ async function discoverLiveModels(client: GoogleGenAI): Promise<string[]> {
   }
 }
 
+async function resolveModelsAndVoices(apiKey: string, cacheKey: string) {
+  let liveModels: string[] = [];
+  let preferredLiveModel = DEFAULT_LIVE_MODEL;
+  let voices: Record<PanelSeatId, ResolvedPanelistVoice> =
+    getFallbackPanelistVoices();
+
+  const cached = cachedModelsResult.get(cacheKey);
+  if (cached && Date.now() - cached.cachedAt < MODEL_CACHE_TTL_MS) {
+    return {
+      liveModels: cached.liveModels,
+      preferredLiveModel: cached.preferredLiveModel,
+      voices: cached.voices,
+    };
+  }
+
+  const client = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      apiVersion: apiKey.startsWith('auth_tokens/') ? 'v1alpha' : 'v1beta',
+    },
+  });
+
+  const [modelsResult, voicesResult] = await Promise.allSettled([
+    discoverLiveModels(client),
+    discoverIndianPanelistVoices(client),
+  ]);
+
+  if (voicesResult.status === 'fulfilled') {
+    voices = voicesResult.value;
+  } else {
+    console.warn(
+      'Voice discovery failed, using classic fallback voices:',
+      voicesResult.reason
+    );
+    voices = getFallbackPanelistVoices();
+  }
+
+  if (modelsResult.status === 'fulfilled' && modelsResult.value.length > 0) {
+    liveModels = modelsResult.value;
+    const matched = PREFERRED_LIVE_MODELS.find((pref) =>
+      liveModels.includes(pref)
+    );
+    const nativeAudioFallback = liveModels.find((m) =>
+      m.includes('native-audio')
+    );
+    preferredLiveModel = matched || nativeAudioFallback || liveModels[0];
+    cachedModelsResult.set(cacheKey, {
+      liveModels,
+      preferredLiveModel,
+      voices,
+      cachedAt: Date.now(),
+    });
+  } else {
+    if (modelsResult.status === 'rejected') {
+      console.warn(
+        'models.list check failed or timed out, using fallback live models:',
+        modelsResult.reason
+      );
+    }
+    liveModels = [DEFAULT_LIVE_MODEL, ...PREFERRED_LIVE_MODELS.slice(1)];
+    preferredLiveModel = DEFAULT_LIVE_MODEL;
+  }
+
+  return { liveModels, preferredLiveModel, voices };
+}
+
 export async function POST(request: Request) {
   try {
-    const customKey = extractApiKeyFromRequest(request);
-    const apiKey = resolveApiKey(customKey);
-    const cacheKey = customKey ? `custom:${apiKey}` : 'default';
-
-    let liveModels: string[] = [];
-    let preferredLiveModel = DEFAULT_LIVE_MODEL;
-    let voices: Record<PanelSeatId, ResolvedPanelistVoice> =
-      getFallbackPanelistVoices();
-
-    const cached = cachedModelsResult.get(cacheKey);
-    if (cached && Date.now() - cached.cachedAt < MODEL_CACHE_TTL_MS) {
-      liveModels = cached.liveModels;
-      preferredLiveModel = cached.preferredLiveModel;
-      voices = cached.voices;
-    } else {
-      // Check available models supporting bidirectional content generation and Indian voices in parallel
-      const client = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          apiVersion: apiKey.startsWith('auth_tokens/') ? 'v1alpha' : 'v1beta',
-        },
-      });
-
-      const [modelsResult, voicesResult] = await Promise.allSettled([
-        discoverLiveModels(client),
-        discoverIndianPanelistVoices(client),
-      ]);
-
-      if (voicesResult.status === 'fulfilled') {
-        voices = voicesResult.value;
-      } else {
-        console.warn(
-          'Voice discovery failed, using classic fallback voices:',
-          voicesResult.reason
-        );
-        voices = getFallbackPanelistVoices();
-      }
-
-      if (
-        modelsResult.status === 'fulfilled' &&
-        modelsResult.value.length > 0
-      ) {
-        liveModels = modelsResult.value;
-        const matched = PREFERRED_LIVE_MODELS.find((pref) =>
-          liveModels.includes(pref)
-        );
-        const nativeAudioFallback = liveModels.find((m) =>
-          m.includes('native-audio')
-        );
-        preferredLiveModel = matched || nativeAudioFallback || liveModels[0];
-        cachedModelsResult.set(cacheKey, {
-          liveModels,
-          preferredLiveModel,
-          voices,
-          cachedAt: Date.now(),
-        });
-      } else {
-        if (modelsResult.status === 'rejected') {
-          console.warn(
-            'models.list check failed or timed out, using fallback live models:',
-            modelsResult.reason
-          );
-        }
-        liveModels = [DEFAULT_LIVE_MODEL, ...PREFERRED_LIVE_MODELS.slice(1)];
-        preferredLiveModel = DEFAULT_LIVE_MODEL;
-      }
+    const { data: session } = await auth.getSession();
+    if (!session?.user) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please sign in to continue.' },
+        { status: 401 }
+      );
     }
 
+    const body = (await request.json().catch(() => ({}))) as TokenRequestBody;
+    const isDrill =
+      body.sessionMode === 'drill' ||
+      (typeof body.drillSeat === 'number' &&
+        body.drillSeat >= 1 &&
+        body.drillSeat <= 4);
+
+    const customKey = extractApiKeyFromRequest(request);
+
+    // Bring-Your-Own-Key: skip credit deduction and return the user's own key directly
+    if (customKey) {
+      const apiKey = resolveApiKey(customKey);
+      const { liveModels, preferredLiveModel, voices } =
+        await resolveModelsAndVoices(apiKey, `custom:${apiKey}`);
+
+      return NextResponse.json({
+        token: apiKey,
+        isEphemeral: false,
+        model: preferredLiveModel,
+        liveModels: liveModels.length > 0 ? liveModels : [DEFAULT_LIVE_MODEL],
+        voices,
+        expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      });
+    }
+
+    // Server-managed key: verify key exists, atomically consume 1 credit, and mint an ephemeral token
+    const apiKey = resolveApiKey(null);
+    const db = getDb();
+    const userId = session.user.id;
+
+    await db
+      .insert(candidateProfiles)
+      .values({
+        userId,
+        fullName: session.user.name || null,
+        drillCredits: 1,
+        fullMockCredits: 0,
+      })
+      .onConflictDoNothing({ target: candidateProfiles.userId });
+
+    const decrementedRows = isDrill
+      ? await db
+          .update(candidateProfiles)
+          .set({
+            drillCredits: sql`${candidateProfiles.drillCredits} - 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(candidateProfiles.userId, userId),
+              gt(candidateProfiles.drillCredits, 0)
+            )
+          )
+          .returning({
+            drillCredits: candidateProfiles.drillCredits,
+            fullMockCredits: candidateProfiles.fullMockCredits,
+          })
+      : await db
+          .update(candidateProfiles)
+          .set({
+            fullMockCredits: sql`${candidateProfiles.fullMockCredits} - 1`,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(candidateProfiles.userId, userId),
+              gt(candidateProfiles.fullMockCredits, 0),
+              or(
+                isNull(candidateProfiles.creditsExpiresAt),
+                gt(candidateProfiles.creditsExpiresAt, new Date())
+              )
+            )
+          )
+          .returning({
+            drillCredits: candidateProfiles.drillCredits,
+            fullMockCredits: candidateProfiles.fullMockCredits,
+          });
+
+    const updatedCredits = decrementedRows[0];
+    if (!updatedCredits) {
+      const [currentProfile] = await db
+        .select({
+          drillCredits: candidateProfiles.drillCredits,
+          fullMockCredits: candidateProfiles.fullMockCredits,
+        })
+        .from(candidateProfiles)
+        .where(eq(candidateProfiles.userId, userId))
+        .limit(1);
+
+      return NextResponse.json(
+        {
+          error: isDrill
+            ? 'No screening drill credits remaining. Upgrade on Pricing to continue.'
+            : 'No full 4-member board credits remaining. Get a Starter Pack or Board Pass on Pricing.',
+          code: 'INSUFFICIENT_CREDITS',
+          requiredMode: isDrill ? 'drill' : 'full',
+          credits: {
+            drillCredits: currentProfile?.drillCredits ?? 0,
+            fullMockCredits: currentProfile?.fullMockCredits ?? 0,
+          },
+        },
+        { status: 402 }
+      );
+    }
+
+    const expireTime = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const newSessionExpireTime = new Date(
+      Date.now() + 25 * 60 * 1000
+    ).toISOString();
+
+    let ephemeralTokenName: string | undefined;
+    try {
+      const ephemeralClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: { apiVersion: 'v1alpha' },
+      });
+      const authToken = await ephemeralClient.authTokens.create({
+        config: {
+          uses: isDrill ? 3 : 8,
+          expireTime,
+          newSessionExpireTime,
+        },
+      });
+      ephemeralTokenName = authToken?.name;
+      if (!ephemeralTokenName) {
+        throw new Error('Empty ephemeral token returned by Gemini API');
+      }
+    } catch (mintErr) {
+      console.error('Failed to mint ephemeral Gemini Live token:', mintErr);
+      try {
+        if (isDrill) {
+          await db
+            .update(candidateProfiles)
+            .set({
+              drillCredits: sql`${candidateProfiles.drillCredits} + 1`,
+              updatedAt: new Date(),
+            })
+            .where(eq(candidateProfiles.userId, userId));
+        } else {
+          await db
+            .update(candidateProfiles)
+            .set({
+              fullMockCredits: sql`${candidateProfiles.fullMockCredits} + 1`,
+              updatedAt: new Date(),
+            })
+            .where(eq(candidateProfiles.userId, userId));
+        }
+      } catch (refundErr) {
+        console.error('Failed to refund credit after token mint failure:', refundErr);
+      }
+      return NextResponse.json(
+        {
+          error:
+            'Unable to mint a secure live session token. Your credit was not deducted. Please retry.',
+        },
+        { status: 502 }
+      );
+    }
+
+    const { liveModels, preferredLiveModel, voices } =
+      await resolveModelsAndVoices(apiKey, 'default');
+
     return NextResponse.json({
-      token: apiKey,
-      isEphemeral: false,
+      token: ephemeralTokenName,
+      isEphemeral: true,
       model: preferredLiveModel,
       liveModels: liveModels.length > 0 ? liveModels : [DEFAULT_LIVE_MODEL],
       voices,
-      expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      expiresAt: expireTime,
+      creditsRemaining: {
+        drillCredits: updatedCredits.drillCredits,
+        fullMockCredits: updatedCredits.fullMockCredits,
+      },
     });
   } catch (error: unknown) {
     const message =
       error instanceof Error ? error.message : 'Failed to retrieve Live session token';
     return NextResponse.json({ error: message }, { status: 400 });
   }
-}
-
-export async function GET(request: Request) {
-  return POST(request);
 }

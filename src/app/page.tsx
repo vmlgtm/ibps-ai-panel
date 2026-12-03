@@ -200,6 +200,11 @@ export default function HomePage() {
         }),
       });
 
+      if (res.status === 401) {
+        router.push('/auth/sign-in?redirectTo=/');
+        return;
+      }
+
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Failed to auto-fill DAF from resume');
@@ -265,6 +270,11 @@ export default function HomePage() {
           weaknessFocus: weaknessProfile.summaryLines,
         }),
       });
+
+      if (res.status === 401) {
+        router.push('/auth/sign-in?redirectTo=/');
+        return;
+      }
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));

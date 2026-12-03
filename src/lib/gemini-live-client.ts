@@ -892,7 +892,9 @@ export class PanelBoardLiveController {
     const preferredVersion: 'v1beta' | 'v1alpha' = this.activeApiVersion;
     const secondaryVersion: 'v1beta' | 'v1alpha' =
       preferredVersion === 'v1beta' ? 'v1alpha' : 'v1beta';
-    const apiVersions: ('v1beta' | 'v1alpha')[] = [preferredVersion, secondaryVersion];
+    const apiVersions: ('v1beta' | 'v1alpha')[] = this.apiKey.startsWith('auth_tokens/')
+      ? ['v1alpha']
+      : [preferredVersion, secondaryVersion];
 
     const resumptionHandle = options?.resumeWithHandle
       ? this.seatResumptionHandles.get(seat)

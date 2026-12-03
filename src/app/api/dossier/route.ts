@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
+import { auth } from '@/lib/auth/server';
 import {
   CandidateProfile,
   CurrentAffairBrief,
@@ -222,6 +223,14 @@ function normalizePreferredBankBrief(
 
 export async function POST(request: Request) {
   try {
+    const { data: session } = await auth.getSession();
+    if (!session?.user) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please sign in to continue.' },
+        { status: 401 }
+      );
+    }
+
     const customKey = extractApiKeyFromRequest(request);
     const { client } = getGeminiClient(customKey);
     const body: DossierRequestBody = await request.json();

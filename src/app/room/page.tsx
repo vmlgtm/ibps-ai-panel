@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   CandidateProfile,
@@ -145,6 +146,7 @@ export default function BoardroomPage() {
 
   // Error Banner
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
 
   // UI Delight states: Sound Mute, Greenroom Mic Test, Done Speaking feedback & Baton Handoff Toast
   const [isSoundMuted, setIsSoundMuted] = useState<boolean>(false);
@@ -343,9 +345,16 @@ export default function BoardroomPage() {
         headers['x-gemini-api-key'] = customKey;
       }
 
+      setErrorMessage(null);
+      setErrorCode(null);
+
       const res = await fetch('/api/token', {
         method: 'POST',
         headers,
+        body: JSON.stringify({
+          sessionMode: profile.drillSeat ? 'drill' : 'full',
+          drillSeat: profile.drillSeat ?? null,
+        }),
       });
 
       let token: string | undefined = undefined;
@@ -358,7 +367,18 @@ export default function BoardroomPage() {
         discoveredModel = tokenData.model;
         discoveredVoices = tokenData.voices;
       } else {
+        if (res.status === 401) {
+          router.push('/auth/sign-in?redirectTo=/room');
+          return;
+        }
         const errJson = await res.json().catch(() => ({}));
+        if (res.status === 402) {
+          setErrorCode(errJson.code || 'INSUFFICIENT_CREDITS');
+          throw new Error(
+            errJson.error ||
+              'No session credits remaining. Visit Pricing to unlock more interviews.'
+          );
+        }
         if (customKey) {
           token = customKey;
         } else {
@@ -792,14 +812,25 @@ export default function BoardroomPage() {
 
       {/* Dismissible Error Banner */}
       {errorMessage && (
-        <div className="bg-[#FFF1F2] border-b border-[#FECDD3] px-5 py-2 text-xs text-[#9F1239] flex items-center justify-between z-30 shrink-0">
-          <div className="flex items-center gap-2">
+        <div className="bg-[#FFF1F2] border-b border-[#FECDD3] px-5 py-2 text-xs text-[#9F1239] flex items-center justify-between gap-3 z-30 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap">
             <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
             <span>{errorMessage}</span>
+            {errorCode === 'INSUFFICIENT_CREDITS' && (
+              <Link
+                href="/pricing"
+                className="font-semibold underline underline-offset-2 text-[#9F1239] hover:text-[#881337]"
+              >
+                View Pricing &rarr;
+              </Link>
+            )}
           </div>
           <button
             type="button"
-            onClick={() => setErrorMessage(null)}
+            onClick={() => {
+              setErrorMessage(null);
+              setErrorCode(null);
+            }}
             className="text-[#E11D48] hover:text-[#9F1239] p-1 rounded transition cursor-pointer"
           >
             <X className="w-3.5 h-3.5" strokeWidth={1.75} />

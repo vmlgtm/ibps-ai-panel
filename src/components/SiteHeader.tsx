@@ -1,6 +1,7 @@
 import React from 'react';
 import Link from 'next/link';
 import { SITE_CONFIG } from '@/lib/site-config';
+import { AuthNavButton } from '@/components/AuthNavButton';
 
 interface SiteHeaderProps {
   rightSlot?: React.ReactNode;
@@ -27,7 +28,10 @@ export function SiteHeader({ rightSlot, showStartCta = true }: SiteHeaderProps) 
         </Link>
 
         {rightSlot ? (
-          <div className="flex items-center gap-2">{rightSlot}</div>
+          <div className="flex items-center gap-2">
+            {rightSlot}
+            <AuthNavButton />
+          </div>
         ) : (
           <nav aria-label="Primary" className="flex items-center gap-2 sm:gap-3 text-xs">
             <Link
@@ -48,6 +52,7 @@ export function SiteHeader({ rightSlot, showStartCta = true }: SiteHeaderProps) 
             >
               Contact
             </Link>
+            <AuthNavButton />
             {showStartCta && (
               <Link
                 href="/"

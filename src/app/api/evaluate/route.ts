@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
 import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
+import { auth } from '@/lib/auth/server';
+import { getDb, interviewAttempts } from '@/db';
 import {
   CandidateProfile,
   DeliveryMetrics,
@@ -219,6 +221,14 @@ function cleanJsonString(raw: string): string {
 
 export async function POST(request: Request) {
   try {
+    const { data: session } = await auth.getSession();
+    if (!session?.user) {
+      return NextResponse.json(
+        { error: 'Unauthorized. Please sign in to continue.' },
+        { status: 401 }
+      );
+    }
+
     const customKey = extractApiKeyFromRequest(request);
     const { client } = getGeminiClient(customKey);
     const body: EvaluateRequestBody = await request.json();
@@ -580,6 +590,21 @@ The JSON must adhere to this exact schema:
     report.verdict = computeVerdict(report.overallScore);
     report.drillSeat = drillSeat;
     report.deliveryMetrics = deliveryMetrics;
+
+    try {
+      const db = getDb();
+      await db.insert(interviewAttempts).values({
+        userId: session.user.id,
+        targetExam: profile.targetExam || 'IBPS PO',
+        sessionMode: profile.sessionMode || (drillSeat ? 'drill' : 'full'),
+        drillSeat: drillSeat ?? null,
+        overallScore: report.overallScore,
+        verdict: report.verdict,
+        reportJson: report,
+      });
+    } catch (persistError) {
+      console.warn('Best-effort interview attempt persistence failed:', persistError);
+    }
 
     return NextResponse.json({
       success: true,

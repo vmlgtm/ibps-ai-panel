@@ -1,0 +1,48 @@
+import {
+  pgTable,
+  text,
+  integer,
+  timestamp,
+  uuid,
+  jsonb,
+  index,
+} from 'drizzle-orm/pg-core';
+
+export const candidateProfiles = pgTable('candidate_profiles', {
+  userId: text('user_id').primaryKey(),
+  fullName: text('full_name'),
+  degree: text('degree'),
+  stream: text('stream'),
+  graduationYear: text('graduation_year'),
+  hometown: text('hometown'),
+  state: text('state'),
+  targetExam: text('target_exam').default('IBPS PO'),
+  preferredBank: text('preferred_bank'),
+  drillCredits: integer('drill_credits').notNull().default(1),
+  fullMockCredits: integer('full_mock_credits').notNull().default(0),
+  creditsExpiresAt: timestamp('credits_expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const interviewAttempts = pgTable(
+  'interview_attempts',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: text('user_id').notNull(),
+    targetExam: text('target_exam').notNull(),
+    sessionMode: text('session_mode').notNull(),
+    drillSeat: integer('drill_seat'),
+    overallScore: integer('overall_score').notNull(),
+    verdict: text('verdict').notNull(),
+    reportJson: jsonb('report_json'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('interview_attempts_user_created_idx').on(table.userId, table.createdAt),
+  ]
+);
+
+export type CandidateProfileRow = typeof candidateProfiles.$inferSelect;
+export type NewCandidateProfileRow = typeof candidateProfiles.$inferInsert;
+export type InterviewAttemptRow = typeof interviewAttempts.$inferSelect;

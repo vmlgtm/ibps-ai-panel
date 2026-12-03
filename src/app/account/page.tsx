@@ -201,7 +201,7 @@ export default function AccountPage() {
       }
       const updated = await res.json();
       setData((prev) => (prev ? { ...prev, profile: updated.profile } : prev));
-      setSavedNotice('Candidate DAF profile saved to Lakebase Postgres.');
+      setSavedNotice('Candidate DAF profile saved.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save profile');
     } finally {
@@ -319,7 +319,7 @@ export default function AccountPage() {
                   Saved Candidate DAF Profile
                 </h2>
                 <p className="text-xs text-[#52525B]">
-                  Stored securely in Neon Lakebase Postgres for your practice sessions.
+                  Saved to your account so your details carry over across practice sessions.
                 </p>
               </div>
 

@@ -1,0 +1,33 @@
+# Merit
+
+> Independent AI-powered 4-member mock interview practice platform for IBPS PO and SBI PO candidates in India.
+
+Merit simulates a public sector bank Probationary Officer interview board using real-time voice conversations in Indian English, Hinglish, and Hindi, followed by a 100-mark evaluation scorecard.
+
+## Interview Board Seats
+
+1. Seat 1: Shri R.K. Deshmukh (Chairman) - Personal background, Detailed Application Form (DAF), graduation transition, and career motivation.
+2. Seat 2: Shri S. Narayanan (RBI Nominee) - Monetary policy, repo and SDF norms, core banking, NPAs, and priority sector lending.
+3. Seat 3: Dr. Kavita Verma (Economist) - Macroeconomics, Union Budget, capex, and degree-to-banking linkages.
+4. Seat 4: Shri Rajeshwar Rao (CGM HR) - Rural branch scenarios, customer conflict handling, ethics, and Hindi/regional readiness.
+
+## Public Pages
+
+- Home & Board Setup: https://meritboard.in/
+- IBPS & SBI PO 80:20 Final Merit Calculator: https://meritboard.in/calculator
+- Pricing (One-Time Packs in INR): https://meritboard.in/pricing
+- Contact & Support: https://meritboard.in/contact
+- Privacy Policy: https://meritboard.in/privacy
+- Terms & Conditions: https://meritboard.in/terms
+- Cancellation & Refund Policy: https://meritboard.in/refunds
+
+## Pricing (INR, One-Time, 60-Day Validity)
+
+- Free Screening (₹0): 1 single-seat Chairman screening drill (3-4 questions) with sample scorecard feedback.
+- Starter Pack (₹199): 3 full 4-member board mock interviews with pre-interview dossier and 100-mark scorecards.
+- Complete Board Pass (₹499): 5 full 4-member board mock interviews + 5 single-seat drills, Standard and Stress panel modes, and adaptive weakness tracking.
+
+## Disclaimers
+
+- Non-Affiliation: Merit is an independent interview practice platform and is not affiliated with, endorsed by, or connected to IBPS, SBI, RBI, or any government authority.
+- AI Accuracy: Panelist dialogue, banking figures, current affairs, and scorecards are AI-generated for practice only and may contain errors. Verify all figures against official RBI, IBPS, and bank circulars.

@@ -1,20 +1,22 @@
-import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Suspense } from 'react';
 import { Check, ShieldAlert, ArrowRight } from 'lucide-react';
+import { JsonLd } from '@/components/JsonLd';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import {
   PricingCheckoutNotice,
   RazorpayCheckoutButton,
 } from '@/components/RazorpayCheckoutButton';
+import { createPageMetadata, SITE_URL } from '@/lib/seo';
 import { PRICING_PACKS, SITE_CONFIG } from '@/lib/site-config';
 
-export const metadata: Metadata = {
+export const metadata = createPageMetadata({
   title: 'Pricing',
   description:
     'One-time practice interview packs for IBPS PO & SBI PO mock viva preparation. No subscriptions or auto-renewal.',
-};
+  path: '/pricing',
+});
 
 const INCLUDED_FEATURES = [
   {
@@ -58,12 +60,44 @@ const FAQS = [
   },
 ];
 
+const pricingJsonLd = {
+  '@context': 'https://schema.org',
+  '@graph': [
+    {
+      '@type': 'ItemList',
+      name: 'Merit Mock Interview Practice Packs',
+      itemListElement: PRICING_PACKS.map((pack, index) => ({
+        '@type': 'Offer',
+        position: index + 1,
+        name: pack.name,
+        description: `${pack.sessionSummary}. ${pack.perSessionNote}.`,
+        price: pack.priceInr,
+        priceCurrency: 'INR',
+        availability: 'https://schema.org/InStock',
+        url: `${SITE_URL}/pricing`,
+      })),
+    },
+    {
+      '@type': 'FAQPage',
+      mainEntity: FAQS.map((item) => ({
+        '@type': 'Question',
+        name: item.q,
+        acceptedAnswer: {
+          '@type': 'Answer',
+          text: item.a,
+        },
+      })),
+    },
+  ],
+};
+
 export default function PricingPage() {
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-[#18181B] flex flex-col">
+      <JsonLd data={pricingJsonLd} />
       <SiteHeader />
 
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-10">
+      <main id="main-content" className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-10">
         {/* Hero */}
         <section className="text-center max-w-2xl mx-auto space-y-3">
           <div className="inline-flex items-center px-3 py-1 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] text-[11px] font-mono font-semibold text-[#4F46E5]">

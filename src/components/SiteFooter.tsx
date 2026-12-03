@@ -19,6 +19,9 @@ export function SiteFooter() {
           </div>
 
           <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+            <Link href="/calculator" className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors">
+              80:20 Calculator
+            </Link>
             <Link href="/pricing" className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors">
               Pricing
             </Link>

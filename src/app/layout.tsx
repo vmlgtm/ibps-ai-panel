@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, DM_Sans, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
-import { SITE_CONFIG } from "@/lib/site-config";
+import { JsonLd } from "@/components/JsonLd";
+import { SITE_URL } from "@/lib/seo";
+import { PRICING_PACKS, SITE_CONFIG } from "@/lib/site-config";
 import "./globals.css";
 
 const display = Bricolage_Grotesque({
@@ -29,6 +31,8 @@ export const viewport: Viewport = {
   interactiveWidget: "resizes-content",
 };
 
+const googleVerification = process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION;
+
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_CONFIG.siteUrl),
   title: {
@@ -37,6 +41,11 @@ export const metadata: Metadata = {
   },
   description:
     "Independent AI-powered 4-member mock interview practice platform for IBPS PO & SBI PO candidates. Built for practice only; verify all figures against official RBI and IBPS circulars.",
+  category: "education",
+  alternates: {
+    canonical: "/",
+  },
+  ...(googleVerification ? { verification: { google: googleVerification } } : {}),
   icons: {
     icon: [
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
@@ -52,15 +61,48 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Merit — AI Practice Interview Board for IBPS & SBI PO",
     description: SITE_CONFIG.tagline,
-    url: SITE_CONFIG.siteUrl,
+    url: "/",
     siteName: SITE_CONFIG.brandName,
+    locale: "en_IN",
     type: "website",
   },
   twitter: {
-    card: "summary",
+    card: "summary_large_image",
     title: "Merit — AI Practice Interview Board for IBPS & SBI PO",
     description: SITE_CONFIG.tagline,
   },
+};
+
+const rootJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      "@id": `${SITE_URL}/#organization`,
+      name: SITE_CONFIG.brandName,
+      url: SITE_URL,
+      logo: `${SITE_URL}/icons/icon-512.png`,
+      email: SITE_CONFIG.supportEmail,
+    },
+    {
+      "@type": "WebApplication",
+      "@id": `${SITE_URL}/#app`,
+      name: SITE_CONFIG.brandName,
+      url: SITE_URL,
+      description: SITE_CONFIG.tagline,
+      applicationCategory: "EducationalApplication",
+      operatingSystem: "Web",
+      inLanguage: ["en-IN", "hi-IN"],
+      provider: { "@id": `${SITE_URL}/#organization` },
+      offers: PRICING_PACKS.map((pack) => ({
+        "@type": "Offer",
+        name: pack.name,
+        price: pack.priceInr,
+        priceCurrency: "INR",
+        url: `${SITE_URL}${pack.ctaHref}`,
+      })),
+    },
+  ],
 };
 
 export default function RootLayout({
@@ -74,6 +116,13 @@ export default function RootLayout({
       className={`${sans.variable} ${display.variable} ${mono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-white text-[#18181B] font-sans selection:bg-[#4F46E5] selection:text-white">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-3 focus:py-2 focus:rounded-lg focus:bg-[#18181B] focus:text-white focus:text-xs focus:font-semibold"
+        >
+          Skip to main content
+        </a>
+        <JsonLd data={rootJsonLd} />
         {children}
         <Analytics />
       </body>

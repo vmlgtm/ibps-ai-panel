@@ -1,16 +1,14 @@
 import type { MetadataRoute } from 'next';
-import { SITE_CONFIG } from '@/lib/site-config';
+import { CONTENT_LAST_UPDATED, SITE_URL } from '@/lib/seo';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = SITE_CONFIG.siteUrl.replace(/\/$/, '');
-  const now = new Date();
-
   return [
-    { url: `${baseUrl}/`, lastModified: now, changeFrequency: 'weekly', priority: 1 },
-    { url: `${baseUrl}/pricing`, lastModified: now, changeFrequency: 'weekly', priority: 0.8 },
-    { url: `${baseUrl}/contact`, lastModified: now, changeFrequency: 'monthly', priority: 0.5 },
-    { url: `${baseUrl}/privacy`, lastModified: now, changeFrequency: 'monthly', priority: 0.3 },
-    { url: `${baseUrl}/terms`, lastModified: now, changeFrequency: 'monthly', priority: 0.3 },
-    { url: `${baseUrl}/refunds`, lastModified: now, changeFrequency: 'monthly', priority: 0.3 },
+    { url: `${SITE_URL}/`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'weekly', priority: 1 },
+    { url: `${SITE_URL}/calculator`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'monthly', priority: 0.85 },
+    { url: `${SITE_URL}/pricing`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'weekly', priority: 0.8 },
+    { url: `${SITE_URL}/contact`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'monthly', priority: 0.5 },
+    { url: `${SITE_URL}/privacy`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'monthly', priority: 0.3 },
+    { url: `${SITE_URL}/terms`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'monthly', priority: 0.3 },
+    { url: `${SITE_URL}/refunds`, lastModified: CONTENT_LAST_UPDATED, changeFrequency: 'monthly', priority: 0.3 },
   ];
 }

@@ -1,21 +1,22 @@
-import type { Metadata } from 'next';
 import Link from 'next/link';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
+import { createPageMetadata } from '@/lib/seo';
 import { SITE_CONFIG } from '@/lib/site-config';
 
-export const metadata: Metadata = {
+export const metadata = createPageMetadata({
   title: 'Terms & Conditions',
   description:
     'Terms of service, AI accuracy disclaimers, digital pack validity, and fair-use rules for Merit.',
-};
+  path: '/terms',
+});
 
 export default function TermsPage() {
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-[#18181B] flex flex-col">
       <SiteHeader />
 
-      <main className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-6">
+      <main id="main-content" className="flex-1 max-w-3xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-6">
         <div className="space-y-2 border-b border-[#E4E4E7] pb-6">
           <p className="text-xs font-mono font-semibold text-[#4F46E5] uppercase tracking-wider">Legal</p>
           <h1 className="font-display font-bold text-3xl sm:text-4xl tracking-tight text-[#18181B]">

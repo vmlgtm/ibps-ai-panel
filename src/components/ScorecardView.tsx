@@ -29,7 +29,9 @@ import {
   Calculator,
   Share2,
   Check,
+  Download,
 } from 'lucide-react';
+import { SITE_CONFIG } from '@/lib/site-config';
 
 interface ScorecardViewProps {
   report: EvaluationReport;
@@ -98,12 +100,13 @@ export function ScorecardView({
 
   const handleShareScorecard = async () => {
     if (typeof window === 'undefined') return;
+    const shareUrl = SITE_CONFIG.siteUrl.replace(/\/$/, '');
     const topStrength = report.topStrengths?.[0] ? `\nStrength: ${report.topStrengths[0]}` : '';
     const summaryText = [
       `Merit ${profile.targetExam} Mock Scorecard`,
       `Score: ${report.overallScore}/100 (${report.verdict})`,
       `80:20 Weightage: ${mainsWeightageEquivalent}/20${topStrength}`,
-      `Practice at ${window.location.origin}`,
+      `Practice at ${shareUrl}`,
     ].join('\n');
 
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
@@ -111,6 +114,7 @@ export function ScorecardView({
         await navigator.share({
           title: `Merit ${profile.targetExam} Scorecard — ${report.overallScore}/100`,
           text: summaryText,
+          url: shareUrl,
         });
         return;
       } catch (err) {
@@ -125,6 +129,144 @@ export function ScorecardView({
     } catch {
       // Ignore clipboard failures
     }
+  };
+
+  const handleSaveScoreCard = () => {
+    if (typeof document === 'undefined') return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 1200;
+    canvas.height = 630;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const roundRect = (x: number, y: number, w: number, h: number, r: number) => {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.closePath();
+    };
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, 1200, 630);
+
+    ctx.strokeStyle = '#E4E4E7';
+    ctx.lineWidth = 2;
+    roundRect(24, 24, 1152, 582, 24);
+    ctx.stroke();
+
+    const dots: Array<[number, number, string]> = [
+      [64, 64, '#4F46E5'],
+      [82, 64, '#0D9488'],
+      [64, 82, '#E11D48'],
+      [82, 82, '#D97706'],
+    ];
+    for (const [cx, cy, color] of dots) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.fillStyle = '#18181B';
+    ctx.font = '700 28px system-ui, -apple-system, sans-serif';
+    ctx.fillText('Merit', 102, 82);
+
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#71717A';
+    ctx.font = '600 18px ui-monospace, SFMono-Regular, monospace';
+    const badgeLabel = report.drillSeat
+      ? `${profile.targetExam} · Seat ${report.drillSeat} Drill`
+      : `${profile.targetExam} · 4-Member Board`;
+    ctx.fillText(badgeLabel, 1140, 80);
+    ctx.restore();
+
+    ctx.fillStyle = '#FAFAFA';
+    roundRect(56, 120, 400, 390, 20);
+    ctx.fill();
+    ctx.strokeStyle = '#E4E4E7';
+    roundRect(56, 120, 400, 390, 20);
+    ctx.stroke();
+
+    ctx.fillStyle = '#71717A';
+    ctx.font = '600 15px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('INTERVIEW SCORE', 88, 168);
+
+    const scoreText = String(report.overallScore);
+    ctx.fillStyle = '#18181B';
+    ctx.font = '800 96px system-ui, -apple-system, sans-serif';
+    ctx.fillText(scoreText, 88, 276);
+    const scoreWidth = ctx.measureText(scoreText).width;
+
+    ctx.fillStyle = '#71717A';
+    ctx.font = '600 28px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('/ 100', 88 + scoreWidth + 14, 276);
+
+    ctx.fillStyle = '#EEF2FF';
+    roundRect(88, 312, 336, 42, 999);
+    ctx.fill();
+    ctx.fillStyle = '#4F46E5';
+    ctx.font = '700 18px system-ui, -apple-system, sans-serif';
+    ctx.fillText(report.verdict, 108, 339);
+
+    ctx.fillStyle = '#71717A';
+    ctx.font = '600 14px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('MAINS 80:20 WEIGHTAGE', 88, 412);
+    ctx.fillStyle = '#18181B';
+    ctx.font = '700 32px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText(`${mainsWeightageEquivalent} / 20`, 88, 456);
+
+    const categories = [
+      { label: 'Banking & Economic Awareness', item: report.categoryScores.bankingAwareness },
+      { label: 'Profile & Career Conviction', item: report.categoryScores.personalProfileConviction },
+      { label: 'Situational Officer Qualities', item: report.categoryScores.situationalOfficerQualities },
+      { label: 'Honesty & Anti-Bluff Integrity', item: report.categoryScores.honestyAntiBluff },
+      { label: 'Communication & Composure', item: report.categoryScores.communicationAndBodyLanguage },
+    ];
+
+    let rowY = 142;
+    for (const cat of categories) {
+      const pct = cat.item.max > 0 ? Math.min(1, cat.item.score / cat.item.max) : 0;
+      ctx.fillStyle = '#18181B';
+      ctx.font = '600 18px system-ui, -apple-system, sans-serif';
+      ctx.fillText(cat.label, 500, rowY);
+
+      const scoreLabel = cat.item.notApplicable
+        ? 'N/A'
+        : `${cat.item.score} / ${cat.item.max}`;
+      ctx.save();
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#52525B';
+      ctx.font = '600 17px ui-monospace, SFMono-Regular, monospace';
+      ctx.fillText(scoreLabel, 1140, rowY);
+      ctx.restore();
+
+      ctx.fillStyle = '#F4F4F5';
+      roundRect(500, rowY + 14, 640, 12, 6);
+      ctx.fill();
+
+      if (!cat.item.notApplicable && pct > 0) {
+        ctx.fillStyle = pct >= 0.75 ? '#0D9488' : pct >= 0.5 ? '#D97706' : '#E11D48';
+        roundRect(500, rowY + 14, Math.max(12, Math.round(640 * pct)), 12, 6);
+        ctx.fill();
+      }
+      rowY += 76;
+    }
+
+    ctx.fillStyle = '#71717A';
+    ctx.font = '500 16px system-ui, -apple-system, sans-serif';
+    ctx.fillText('Privacy-safe summary · No personal DAF details included', 56, 566);
+
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#18181B';
+    ctx.font = '700 16px ui-monospace, SFMono-Regular, monospace';
+    ctx.fillText('meritboard.in', 1140, 566);
+    ctx.restore();
+
+    const link = document.createElement('a');
+    link.download = `merit-${profile.targetExam.toLowerCase().replace(/\s+/g, '-')}-scorecard.png`;
+    link.href = canvas.toDataURL('image/png');
+    link.click();
   };
 
   // Verdict theme helper (Crisp Editorial)
@@ -359,6 +501,15 @@ export function ScorecardView({
                   <span>Drill Seat {weakestDrillSeat}</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={handleSaveScoreCard}
+                className="min-h-10 sm:min-h-0 px-3 py-2 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Download a privacy-safe scorecard image for sharing"
+              >
+                <Download className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+                <span>Save Card</span>
+              </button>
               <button
                 type="button"
                 onClick={handlePrint}

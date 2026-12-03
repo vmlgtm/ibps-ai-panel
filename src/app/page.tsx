@@ -437,7 +437,7 @@ export default function HomePage() {
       />
 
       {/* Main Centered Container */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col justify-center">
+      <main id="main-content" className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 flex flex-col justify-center">
         <div className="space-y-6">
           {/* Friendly Editorial Hero */}
           <div className="text-center max-w-lg mx-auto space-y-2">
@@ -491,9 +491,11 @@ export default function HomePage() {
                     >
                       <Image
                         src={p.avatarSrc}
-                        alt={p.name}
+                        alt={`${p.name}, ${p.shortRole}`}
                         width={112}
                         height={112}
+                        sizes="96px"
+                        priority
                         className="w-full h-full object-cover"
                       />
                     </div>
@@ -1328,6 +1330,48 @@ export default function HomePage() {
               </p>
             )}
           </form>
+
+          {/* Concise below-the-fold overview for search & first-time visitors */}
+          <section
+            aria-label="How Merit works"
+            className="max-w-3xl mx-auto pt-8 mt-4 border-t border-[#F4F4F5] grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs"
+          >
+            <div className="rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-1">
+              <h2 className="font-display font-bold text-sm text-[#18181B]">
+                4-Member Bank Board
+              </h2>
+              <p className="text-[#52525B] leading-relaxed">
+                Practice live voice viva with a Chairman, RBI Nominee, Economist, and CGM HR in
+                Indian English, Hinglish, or Hindi.
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-1">
+              <h2 className="font-display font-bold text-sm text-[#18181B]">
+                DAF &amp; RBI Policy Drills
+              </h2>
+              <p className="text-[#52525B] leading-relaxed">
+                Questions adapt to your graduation degree, hometown, work gap, and current RBI
+                norms with anti-bluff scoring.
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 space-y-1.5">
+              <h2 className="font-display font-bold text-sm text-[#18181B]">
+                100-Mark Scorecard
+              </h2>
+              <p className="text-[#52525B] leading-relaxed">
+                Get question-by-question critiques, ideal answers, and an 80:20 Mains weightage
+                estimate.
+              </p>
+              <div className="flex items-center gap-3 pt-0.5 font-medium">
+                <Link href="/calculator" className="text-[#4F46E5] hover:underline">
+                  80:20 Calculator &rarr;
+                </Link>
+                <Link href="/pricing" className="text-[#18181B] hover:text-[#4F46E5] hover:underline">
+                  Pricing &rarr;
+                </Link>
+              </div>
+            </div>
+          </section>
         </div>
       </main>
 

@@ -4,8 +4,10 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   CandidateProfile,
+  PanelistVoiceMap,
   PanelSeatId,
   PreInterviewDossier,
+  ResolvedPanelistVoice,
   TranscriptEntry,
 } from '@/lib/types';
 import {
@@ -94,6 +96,11 @@ export default function BoardroomPage() {
   const controllerRef = useRef<PanelBoardLiveController | null>(null);
   const [status, setStatus] = useState<LiveSessionStatus>('idle');
   const [activeSeat, setActiveSeat] = useState<PanelSeatId>(1);
+  const [activeSessionInfo, setActiveSessionInfo] = useState<{
+    model: string;
+    seat: PanelSeatId;
+    voice: ResolvedPanelistVoice;
+  } | null>(null);
   const [panelistSpeaking, setPanelistSpeaking] = useState<boolean>(false);
   const panelistSpeakingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [panelistAudioLevel, setPanelistAudioLevel] = useState<number>(0);
@@ -311,6 +318,7 @@ export default function BoardroomPage() {
     stopMicTest();
     setErrorMessage(null);
     setStatus('connecting');
+    setActiveSessionInfo(null);
     setTranscript([]);
     transcriptRef.current = [];
     setLivePartial(null);
@@ -342,11 +350,13 @@ export default function BoardroomPage() {
 
       let token: string | undefined = undefined;
       let discoveredModel: string | undefined = undefined;
+      let discoveredVoices: PanelistVoiceMap | undefined = undefined;
 
       if (res.ok) {
         const tokenData = await res.json();
         token = tokenData.token;
         discoveredModel = tokenData.model;
+        discoveredVoices = tokenData.voices;
       } else {
         const errJson = await res.json().catch(() => ({}));
         if (customKey) {
@@ -362,12 +372,16 @@ export default function BoardroomPage() {
       const ctrl = new PanelBoardLiveController({
         apiKey: token,
         model: discoveredModel,
+        voices: discoveredVoices,
         profile,
         dossier,
         initialSeat: (profile.drillSeat || 1) as PanelSeatId,
         callbacks: {
           onStatusChange: (newStatus) => {
             setStatus(newStatus);
+          },
+          onSessionInfoChange: (info) => {
+            setActiveSessionInfo(info);
           },
           onActiveSeatChange: (seat) => {
             const prevSeat = activeSeatRef.current;
@@ -494,6 +508,7 @@ export default function BoardroomPage() {
       controllerRef.current = null;
       setController(null);
     }
+    setActiveSessionInfo(null);
 
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('ibps_evaluation_report');
@@ -512,6 +527,19 @@ export default function BoardroomPage() {
     status === 'speaking' ||
     status === 'listening' ||
     status === 'switching';
+  const activeVoiceLabel = activeSessionInfo
+    ? activeSessionInfo.voice.source === 'catalog'
+      ? `Voice: ${activeSessionInfo.voice.displayName || activeSessionInfo.voice.voiceName} · Indian English`
+      : `Voice: ${activeSessionInfo.voice.displayName || activeSessionInfo.voice.voiceName}`
+    : undefined;
+  const activeSessionTooltip = activeSessionInfo
+    ? `${activeSessionInfo.model} · ${activeVoiceLabel}`
+    : undefined;
+  const activeModelShortLabel = activeSessionInfo?.model.startsWith('gemini-4-live')
+    ? '4 Live'
+    : activeSessionInfo?.model.startsWith('gemini-3.8-live')
+    ? '3.8 Live'
+    : activeSessionInfo?.model;
 
   // 11. Done Speaking Action (Manual Turn Completion via Button or Spacebar)
   const handleDoneSpeaking = useCallback(() => {
@@ -683,7 +711,10 @@ export default function BoardroomPage() {
           <div className="h-3 w-px bg-[#E4E4E7] mx-1 hidden sm:block" />
 
           {/* Status Indicator */}
-          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]">
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]"
+            title={activeSessionTooltip}
+          >
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 isCallLive
@@ -699,6 +730,21 @@ export default function BoardroomPage() {
               {status === 'idle' ? 'Standby' : status}
             </span>
           </div>
+
+          {isCallLive && activeModelShortLabel && (
+            <div
+              className="hidden sm:flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]"
+              title={activeSessionTooltip}
+            >
+              <span className="font-mono">{activeModelShortLabel}</span>
+              {activeSessionInfo?.voice.source === 'catalog' && (
+                <>
+                  <span className="w-1 h-1 rounded-full bg-[#D4D4D8]" />
+                  <span>en-IN</span>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Right: Monospace Session Timer & Active Seat Tag */}
@@ -711,7 +757,10 @@ export default function BoardroomPage() {
           )}
 
           {/* Active Seat Pill */}
-          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#52525B]">
+          <div
+            className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#52525B]"
+            title={activeSessionTooltip}
+          >
             <span className="text-[#71717A] font-mono text-[11px]">
               {isDrillMode ? `Drill · Seat ${activeSeat}` : `Seat ${activeSeat}/4`}
             </span>

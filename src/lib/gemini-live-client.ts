@@ -1,20 +1,25 @@
 import {
   ActivityHandling,
+  Behavior,
   EndSensitivity,
   FunctionDeclaration,
   GoogleGenAI,
+  InteractionStatus,
   LiveConnectConfig,
   LiveServerMessage,
   Modality,
   Session,
   StartSensitivity,
+  ThinkingLevel,
   Type,
 } from '@google/genai';
 import {
   CandidateProfile,
   PanelistConfig,
+  PanelistVoiceMap,
   PanelSeatId,
   PreInterviewDossier,
+  ResolvedPanelistVoice,
   TranscriptEntry,
 } from './types';
 import {
@@ -42,6 +47,11 @@ export type LiveSessionStatus =
 export interface PanelBoardControllerCallbacks {
   onStatusChange?: (status: LiveSessionStatus) => void;
   onActiveSeatChange?: (seat: PanelSeatId, panelist: PanelistConfig) => void;
+  onSessionInfoChange?: (info: {
+    model: string;
+    seat: PanelSeatId;
+    voice: ResolvedPanelistVoice;
+  }) => void;
   onAudioLevel?: (speaker: 'panelist' | 'candidate', level: number) => void;
   onTranscriptUpdate?: (
     entries: TranscriptEntry[],
@@ -54,14 +64,17 @@ export interface PanelBoardControllerCallbacks {
 export interface PanelBoardLiveControllerOptions {
   apiKey?: string;
   model?: string;
+  voices?: PanelistVoiceMap;
+  thinkingLevel?: 'minimal' | 'low' | 'medium';
   profile: CandidateProfile;
   dossier: PreInterviewDossier;
   initialSeat?: PanelSeatId;
   callbacks?: PanelBoardControllerCallbacks;
 }
 
-const DEFAULT_LIVE_MODEL = 'gemini-3.8-live';
+const DEFAULT_LIVE_MODEL = 'gemini-4-live';
 const FALLBACK_MODELS = [
+  'gemini-4-live',
   'gemini-3.8-live',
   'gemini-2.5-flash-native-audio-preview-12-2025',
   'gemini-3.1-flash-live-preview',
@@ -157,6 +170,8 @@ export class PanelBoardLiveController {
   private apiKey: string;
   private customModel?: string;
   private workingModel: string = DEFAULT_LIVE_MODEL;
+  private voices: PanelistVoiceMap;
+  private thinkingLevel?: 'minimal' | 'low' | 'medium';
   private profile: CandidateProfile;
   private dossier: PreInterviewDossier;
   private callbacks: PanelBoardControllerCallbacks;
@@ -191,6 +206,10 @@ export class PanelBoardLiveController {
   private aiClient: GoogleGenAI;
   private activeApiVersion: 'v1beta' | 'v1alpha';
   private activeSession: Session | null = null;
+  private seatResumptionHandles = new Map<PanelSeatId, string>();
+  private pendingGoAwayReconnect = false;
+  private activeInteractionStatus: InteractionStatus | null = null;
+  private activeVoiceBySeat = new Map<PanelSeatId, ResolvedPanelistVoice>();
   private pendingHandoffSeat: PanelSeatId | null = null;
   private pendingInterviewComplete: string | null = null;
   private handoffTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -231,6 +250,8 @@ export class PanelBoardLiveController {
     this.apiKey = key.trim();
     this.customModel = options.model;
     this.workingModel = options.model || DEFAULT_LIVE_MODEL;
+    this.voices = options.voices || {};
+    this.thinkingLevel = options.thinkingLevel;
     this.profile = options.profile;
     this.dossier = options.dossier;
     this.activeSeat = options.initialSeat || 1;
@@ -532,6 +553,12 @@ export class PanelBoardLiveController {
     return this.workingModel;
   }
 
+  public getResolvedVoice(seat: PanelSeatId = this.activeSeat): ResolvedPanelistVoice {
+    const active = this.activeVoiceBySeat.get(seat);
+    if (active) return active;
+    return this.getTargetVoiceForSeat(seat, this.workingModel, true);
+  }
+
   // ==========================================
   // Audio Pipeline Setup & Processing
   // ==========================================
@@ -781,6 +808,7 @@ export class PanelBoardLiveController {
     this.pendingAutoContinuationReason = null;
     this.consecutiveShortFillerAutoNudges = 0;
     this.toolCalledInCurrentTurn = false;
+    this.activeInteractionStatus = null;
     this.isModelGenerating = false;
     this.isAwaitingPanelistResponse = false;
     this.panelistPlaybackEndedAt = userInitiated ? 0 : Date.now();
@@ -797,7 +825,50 @@ export class PanelBoardLiveController {
   // Session Connection & Fallback Negotiation
   // ==========================================
 
-  private async connectToSeat(seat: PanelSeatId): Promise<void> {
+  private isGemini4LiveModel(model: string): boolean {
+    return model.startsWith('gemini-4-live');
+  }
+
+  private supportsModernLiveFeatures(model: string): boolean {
+    return model.startsWith('gemini-4-live') || model.startsWith('gemini-3.8-live');
+  }
+
+  private getTargetVoiceForSeat(
+    seat: PanelSeatId,
+    model: string,
+    useExtendedVoice: boolean
+  ): ResolvedPanelistVoice {
+    const candidate = this.voices[seat];
+    if (
+      useExtendedVoice &&
+      this.supportsModernLiveFeatures(model) &&
+      candidate?.voiceName
+    ) {
+      return candidate;
+    }
+    const fallbackName = PANELISTS_BY_SEAT[seat].voiceName;
+    return {
+      voiceName: fallbackName,
+      displayName: fallbackName,
+      source: 'fallback',
+    };
+  }
+
+  private getConfiguredThinkingLevel(model: string): ThinkingLevel | undefined {
+    if (!this.isGemini4LiveModel(model)) return undefined;
+    if (this.thinkingLevel === 'minimal') return undefined;
+    if (this.thinkingLevel === 'low') return ThinkingLevel.LOW;
+    if (this.thinkingLevel === 'medium') return ThinkingLevel.MEDIUM;
+    if (this.profile.boardTemperament === 'stress') {
+      return ThinkingLevel.LOW;
+    }
+    return undefined;
+  }
+
+  private async connectToSeat(
+    seat: PanelSeatId,
+    options?: { resumeWithHandle?: boolean }
+  ): Promise<void> {
     this.activeSeat = seat;
     const panelist = PANELISTS_BY_SEAT[seat];
     const isResume = this.transcript.some(
@@ -823,10 +894,49 @@ export class PanelBoardLiveController {
       preferredVersion === 'v1beta' ? 'v1alpha' : 'v1beta';
     const apiVersions: ('v1beta' | 'v1alpha')[] = [preferredVersion, secondaryVersion];
 
+    const resumptionHandle = options?.resumeWithHandle
+      ? this.seatResumptionHandles.get(seat)
+      : undefined;
+    const hasCatalogVoice = Boolean(
+      this.voices[seat]?.source === 'catalog' && this.voices[seat]?.voiceName
+    );
+
     let session: Session | null = null;
+    let connectedVoice: ResolvedPanelistVoice | null = null;
+    let usedResumptionHandle = false;
     let lastError: Error | null = null;
 
     outerLoop: for (const model of candidateModels) {
+      const supportsModern = this.supportsModernLiveFeatures(model);
+      const attempts: Array<{
+        includeRealtimeInputConfig: boolean;
+        includeModernFeatures: boolean;
+        useExtendedVoice: boolean;
+        resumptionHandle?: string;
+      }> = [
+        {
+          includeRealtimeInputConfig: true,
+          includeModernFeatures: true,
+          useExtendedVoice: true,
+          resumptionHandle: supportsModern ? resumptionHandle : undefined,
+        },
+      ];
+
+      if (hasCatalogVoice && supportsModern) {
+        attempts.push({
+          includeRealtimeInputConfig: true,
+          includeModernFeatures: true,
+          useExtendedVoice: false,
+          resumptionHandle,
+        });
+      }
+
+      attempts.push({
+        includeRealtimeInputConfig: false,
+        includeModernFeatures: false,
+        useExtendedVoice: false,
+      });
+
       for (const apiVersion of apiVersions) {
         const client = new GoogleGenAI({
           apiKey: this.apiKey,
@@ -834,40 +944,43 @@ export class PanelBoardLiveController {
             apiVersion,
           },
         });
-        try {
-          session = await this.openLiveSession(client, model, seat, panelist, true);
-          this.workingModel = model;
-          this.activeApiVersion = apiVersion;
-          this.aiClient = client;
-          break outerLoop;
-        } catch (err) {
-          lastError = err instanceof Error ? err : new Error(String(err));
-          console.warn(
-            `Connection to Gemini Live with model ${model} (apiVersion: ${apiVersion}) failed on Seat ${seat}:`,
-            err
-          );
 
-          // If a legacy fallback model rejects realtimeInputConfig, retry once without it
-          if (!this.isDestroyed && !/api key|unauthorized|forbidden|permission denied/i.test(lastError.message)) {
-            try {
-              session = await this.openLiveSession(client, model, seat, panelist, false);
-              this.workingModel = model;
-              this.activeApiVersion = apiVersion;
-              this.aiClient = client;
+        for (const attempt of attempts) {
+          try {
+            const opened = await this.openLiveSession(
+              client,
+              model,
+              seat,
+              attempt
+            );
+            session = opened.session;
+            connectedVoice = opened.voice;
+            usedResumptionHandle = Boolean(attempt.resumptionHandle);
+            this.workingModel = model;
+            this.activeApiVersion = apiVersion;
+            this.aiClient = client;
+            break outerLoop;
+          } catch (err) {
+            lastError = err instanceof Error ? err : new Error(String(err));
+            console.warn(
+              `Connection to Gemini Live with model ${model} (apiVersion: ${apiVersion}, modern: ${attempt.includeModernFeatures}, extVoice: ${attempt.useExtendedVoice}) failed on Seat ${seat}:`,
+              err
+            );
+
+            if (
+              this.isDestroyed ||
+              /api key|unauthorized|forbidden|permission denied/i.test(
+                lastError.message
+              )
+            ) {
               break outerLoop;
-            } catch (retryErr) {
-              lastError = retryErr instanceof Error ? retryErr : new Error(String(retryErr));
-              console.warn(
-                `Fallback connection without realtimeInputConfig for ${model} (apiVersion: ${apiVersion}) also failed:`,
-                retryErr
-              );
             }
           }
         }
       }
     }
 
-    if (!session) {
+    if (!session || !connectedVoice) {
       const errorToReport =
         lastError || new Error('Could not establish connection to any Gemini Live model.');
       this.callbacks.onError?.(errorToReport);
@@ -875,22 +988,36 @@ export class PanelBoardLiveController {
     }
 
     this.activeSession = session;
+    this.activeVoiceBySeat.set(seat, connectedVoice);
+    this.callbacks.onSessionInfoChange?.({
+      model: this.workingModel,
+      seat,
+      voice: connectedVoice,
+    });
     this.isIntentionallyClosing = false;
     this.isReconnecting = false;
     this.reconnectAttempts = 0;
-    this.setStatus('connected');
 
-    // Send initial kickoff prompt to start or resume conversation for this seat
-    this.sendKickstartPrompt(seat, panelist, isResume);
+    if (usedResumptionHandle) {
+      this.enterListeningState();
+    } else {
+      this.setStatus('connected');
+      // Send initial kickoff prompt to start or resume conversation for this seat
+      this.sendKickstartPrompt(seat, panelist, isResume);
+    }
   }
 
   private async openLiveSession(
     client: GoogleGenAI,
     model: string,
     seat: PanelSeatId,
-    panelist: PanelistConfig,
-    includeRealtimeInputConfig: boolean
-  ): Promise<Session> {
+    options: {
+      includeRealtimeInputConfig: boolean;
+      includeModernFeatures: boolean;
+      useExtendedVoice: boolean;
+      resumptionHandle?: string;
+    }
+  ): Promise<{ session: Session; voice: ResolvedPanelistVoice }> {
     const systemPrompt = buildPanelistSystemPrompt(
       seat,
       this.profile,
@@ -900,6 +1027,16 @@ export class PanelBoardLiveController {
 
     let isEstablished = false;
 
+    const resolvedVoice = this.getTargetVoiceForSeat(
+      seat,
+      model,
+      options.useExtendedVoice
+    );
+    const thinkingLevel = options.includeModernFeatures
+      ? this.getConfiguredThinkingLevel(model)
+      : undefined;
+    const useNonBlockingTools = thinkingLevel !== undefined;
+
     const isDrillMode = Boolean(this.profile.drillSeat);
     const functionDeclarations: FunctionDeclaration[] = isDrillMode
       ? [
@@ -907,6 +1044,7 @@ export class PanelBoardLiveController {
             name: 'complete_interview',
             description:
               'Formally conclude this focused 1-on-1 interview drill. Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
+            ...(useNonBlockingTools ? { behavior: Behavior.NON_BLOCKING } : {}),
             parameters: {
               type: Type.OBJECT,
               properties: {
@@ -923,6 +1061,7 @@ export class PanelBoardLiveController {
             name: 'hand_over_to_next_panelist',
             description:
               'Pass the interview turn to the next board member (Seat 1 to 4). Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
+            ...(useNonBlockingTools ? { behavior: Behavior.NON_BLOCKING } : {}),
             parameters: {
               type: Type.OBJECT,
               properties: {
@@ -942,6 +1081,7 @@ export class PanelBoardLiveController {
             name: 'complete_interview',
             description:
               'Formally conclude the 4-member interview panel. Call this ONLY AFTER the candidate has finished answering all of your questions. NEVER call this in the same turn that you ask a question.',
+            ...(useNonBlockingTools ? { behavior: Behavior.NON_BLOCKING } : {}),
             parameters: {
               type: Type.OBJECT,
               properties: {
@@ -959,7 +1099,7 @@ export class PanelBoardLiveController {
       speechConfig: {
         voiceConfig: {
           prebuiltVoiceConfig: {
-            voiceName: panelist.voiceName,
+            voiceName: resolvedVoice.voiceName,
           },
         },
       },
@@ -975,7 +1115,21 @@ export class PanelBoardLiveController {
       outputAudioTranscription: {},
     };
 
-    if (includeRealtimeInputConfig) {
+    if (options.includeModernFeatures && this.supportsModernLiveFeatures(model)) {
+      config.contextWindowCompression = {
+        slidingWindow: {},
+      };
+      config.sessionResumption = options.resumptionHandle
+        ? { handle: options.resumptionHandle }
+        : {};
+      if (thinkingLevel) {
+        config.thinkingConfig = {
+          thinkingLevel,
+        };
+      }
+    }
+
+    if (options.includeRealtimeInputConfig) {
       config.realtimeInputConfig = {
         activityHandling: ActivityHandling.NO_INTERRUPTION,
         automaticActivityDetection: {
@@ -1027,7 +1181,7 @@ export class PanelBoardLiveController {
     });
 
     isEstablished = true;
-    return session;
+    return { session, voice: resolvedVoice };
   }
 
   private sendKickstartPrompt(
@@ -1066,8 +1220,13 @@ export class PanelBoardLiveController {
   private handleLiveServerMessage(msg: LiveServerMessage): void {
     if (this.isDestroyed) return;
 
+    if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) {
+      this.seatResumptionHandles.set(this.activeSeat, msg.sessionResumptionUpdate.newHandle);
+    }
+
     if (msg.goAway) {
       console.warn('Gemini Live GoAway received, remaining time:', msg.goAway.timeLeft);
+      this.pendingGoAwayReconnect = true;
     }
 
     // Process tool calls before turnComplete so handoff/completion state is known
@@ -1080,6 +1239,10 @@ export class PanelBoardLiveController {
 
     const content = msg.serverContent;
     if (content) {
+      if (content.interactionStatus) {
+        this.activeInteractionStatus = content.interactionStatus;
+      }
+
       // 1. Process Audio Output Chunks
       if (content.modelTurn?.parts) {
         this.clearFinishTurnWatchdog();
@@ -1154,7 +1317,24 @@ export class PanelBoardLiveController {
       }
 
       // 5. Turn Complete: finalize utterances and coordinate turn state
-      if (content.turnComplete) {
+      const effectiveStatus = content.interactionStatus ?? this.activeInteractionStatus;
+      const isThinkingInProgress = effectiveStatus === InteractionStatus.IN_PROGRESS;
+
+      if (content.turnComplete && isThinkingInProgress) {
+        // Background reasoning / async tool call still running; wait for final IDLE turn
+        this.isModelGenerating = false;
+        this.isAwaitingPanelistResponse = true;
+        return;
+      }
+
+      if (
+        content.turnComplete ||
+        (!isThinkingInProgress &&
+          content.interactionStatus === InteractionStatus.IDLE &&
+          this.isAwaitingPanelistResponse &&
+          !this.isModelGenerating)
+      ) {
+        this.activeInteractionStatus = null;
         this.isModelGenerating = false;
         this.clearFinishTurnWatchdog();
         this.clearHybridVadFallbackTimer();
@@ -1380,9 +1560,22 @@ export class PanelBoardLiveController {
     this.isAwaitingPanelistResponse = false;
     this.isModelGenerating = false;
     this.toolCalledInCurrentTurn = false;
+    this.activeInteractionStatus = null;
     this.panelistPlaybackEndedAt = Date.now();
     this.hasStreamedCandidateAudioInTurn = false;
     this.hasCandidateVoiceActivityInTurn = false;
+
+    if (
+      this.pendingGoAwayReconnect &&
+      !this.isDestroyed &&
+      !this.isReconnecting &&
+      this.seatResumptionHandles.has(this.activeSeat)
+    ) {
+      this.pendingGoAwayReconnect = false;
+      void this.handleSeamlessResumption(this.activeSeat);
+      return;
+    }
+
     if (
       !this.isDestroyed &&
       this.status !== 'switching' &&
@@ -1390,6 +1583,31 @@ export class PanelBoardLiveController {
       this.status !== 'error'
     ) {
       this.setStatus('listening');
+    }
+  }
+
+  private async handleSeamlessResumption(seat: PanelSeatId): Promise<void> {
+    if (this.isDestroyed || this.isReconnecting) return;
+
+    this.isReconnecting = true;
+    this.clearFinishTurnWatchdog();
+    this.clearHybridVadFallbackTimer();
+
+    if (this.activeSession) {
+      this.isIntentionallyClosing = true;
+      try {
+        this.activeSession.close();
+      } catch {}
+      this.activeSession = null;
+    }
+
+    try {
+      await this.connectToSeat(seat, { resumeWithHandle: true });
+    } catch (err) {
+      this.isReconnecting = false;
+      console.warn('Seamless GoAway resumption failed, reporting error:', err);
+      this.setStatus('error');
+      this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
     }
   }
 
@@ -1548,12 +1766,15 @@ export class PanelBoardLiveController {
     this.flushPanelistTranscript();
 
     this.activeSession = null;
+    this.activeInteractionStatus = null;
     this.isModelGenerating = false;
     this.isAwaitingPanelistResponse = true;
     this.setStatus('connecting');
 
     try {
-      await this.connectToSeat(seat);
+      await this.connectToSeat(seat, {
+        resumeWithHandle: Boolean(this.seatResumptionHandles.get(seat)),
+      });
     } catch (err) {
       this.isReconnecting = false;
       this.isAwaitingPanelistResponse = false;
@@ -1597,6 +1818,9 @@ export class PanelBoardLiveController {
     this.clearPendingHandoffTimer();
     this.pendingAutoContinuationReason = null;
     this.consecutiveShortFillerAutoNudges = 0;
+    this.pendingGoAwayReconnect = false;
+    this.activeInteractionStatus = null;
+    this.seatResumptionHandles.delete(this.activeSeat);
     this.isModelGenerating = false;
     this.isAwaitingPanelistResponse = true;
     this.setStatus('switching');

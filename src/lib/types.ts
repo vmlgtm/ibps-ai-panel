@@ -1,6 +1,21 @@
 export type PanelSeatId = 1 | 2 | 3 | 4;
 
-export type VoiceName = 'Charon' | 'Fenrir' | 'Kore' | 'Puck';
+export type ClassicVoiceName = 'Charon' | 'Fenrir' | 'Kore' | 'Puck';
+
+export type VoiceName = string;
+
+export interface ResolvedPanelistVoice {
+  voiceName: string;
+  displayName?: string;
+  accent?: string;
+  languageCode?: string;
+  gender?: string;
+  pitch?: string;
+  description?: string;
+  source: 'catalog' | 'fallback';
+}
+
+export type PanelistVoiceMap = Partial<Record<PanelSeatId, ResolvedPanelistVoice>>;
 
 export interface CandidateProfile {
   name: string;

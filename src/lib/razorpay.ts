@@ -73,6 +73,20 @@ export interface RazorpayOrderResponse {
   status: string;
 }
 
+export interface RazorpayPaymentEntity {
+  id: string;
+  order_id: string | null;
+  amount: number;
+  currency: string;
+  status: 'created' | 'authorized' | 'captured' | 'refunded' | 'failed' | string;
+  captured?: boolean;
+  method?: string;
+}
+
+function getRazorpayAuthHeader(creds: RazorpayCredentials): string {
+  return `Basic ${Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64')}`;
+}
+
 /**
  * Creates an order in Razorpay via REST API using server-side credentials.
  */
@@ -85,11 +99,10 @@ export async function createRazorpayOrder(
     throw new Error('Razorpay API credentials are not configured.');
   }
 
-  const authHeader = Buffer.from(`${creds.keyId}:${creds.keySecret}`).toString('base64');
   const response = await fetch('https://api.razorpay.com/v1/orders', {
     method: 'POST',
     headers: {
-      Authorization: `Basic ${authHeader}`,
+      Authorization: getRazorpayAuthHeader(creds),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -113,6 +126,85 @@ export async function createRazorpayOrder(
   }
 
   return payload;
+}
+
+/**
+ * Fetches a single payment from Razorpay REST API using server-side credentials.
+ */
+export async function fetchRazorpayPayment(
+  paymentId: string,
+  credentials?: RazorpayCredentials
+): Promise<RazorpayPaymentEntity> {
+  const creds = credentials ?? getRazorpayCredentials();
+  if (!creds) {
+    throw new Error('Razorpay API credentials are not configured.');
+  }
+
+  const response = await fetch(
+    `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: getRazorpayAuthHeader(creds),
+      },
+      cache: 'no-store',
+    }
+  );
+
+  const payload = (await response.json().catch(() => null)) as
+    | (RazorpayPaymentEntity & { error?: { description?: string; code?: string } })
+    | null;
+
+  if (!response.ok || !payload?.id) {
+    const detail =
+      payload?.error?.description ||
+      payload?.error?.code ||
+      `Razorpay Payments API returned HTTP ${response.status}`;
+    throw new Error(detail);
+  }
+
+  return payload;
+}
+
+/**
+ * Fetches all payments associated with a Razorpay order via REST API.
+ */
+export async function fetchRazorpayOrderPayments(
+  orderId: string,
+  credentials?: RazorpayCredentials
+): Promise<RazorpayPaymentEntity[]> {
+  const creds = credentials ?? getRazorpayCredentials();
+  if (!creds) {
+    throw new Error('Razorpay API credentials are not configured.');
+  }
+
+  const response = await fetch(
+    `https://api.razorpay.com/v1/orders/${encodeURIComponent(orderId)}/payments`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: getRazorpayAuthHeader(creds),
+      },
+      cache: 'no-store',
+    }
+  );
+
+  const payload = (await response.json().catch(() => null)) as
+    | {
+        items?: RazorpayPaymentEntity[];
+        error?: { description?: string; code?: string };
+      }
+    | null;
+
+  if (!response.ok || !Array.isArray(payload?.items)) {
+    const detail =
+      payload?.error?.description ||
+      payload?.error?.code ||
+      `Razorpay Order Payments API returned HTTP ${response.status}`;
+    throw new Error(detail);
+  }
+
+  return payload.items;
 }
 
 /**

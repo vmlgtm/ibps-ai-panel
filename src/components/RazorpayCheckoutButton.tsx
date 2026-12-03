@@ -8,11 +8,17 @@ import { authClient } from '@/lib/auth/client';
 
 const PENDING_UPI_STORAGE_KEY = 'merit_pending_upi_checkout';
 const PENDING_UPI_TTL_MS = 30 * 60 * 1000;
+const PENDING_UPI_UPDATED_EVENT = 'merit:pending-upi-updated';
 
 interface PendingUpiCheckout {
   orderId: string;
   packId: 'starter' | 'board-pass';
   startedAt: number;
+}
+
+function dispatchPendingUpiUpdated(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new Event(PENDING_UPI_UPDATED_EVENT));
 }
 
 function readPendingUpiCheckout(): PendingUpiCheckout | null {
@@ -47,6 +53,7 @@ function savePendingUpiCheckout(data: PendingUpiCheckout): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.setItem(PENDING_UPI_STORAGE_KEY, JSON.stringify(data));
+    dispatchPendingUpiUpdated();
   } catch {}
 }
 
@@ -54,6 +61,7 @@ function clearPendingUpiCheckout(): void {
   if (typeof window === 'undefined') return;
   try {
     localStorage.removeItem(PENDING_UPI_STORAGE_KEY);
+    dispatchPendingUpiUpdated();
   } catch {}
 }
 
@@ -76,6 +84,7 @@ interface RazorpayOptions {
   currency: string;
   name: string;
   description: string;
+  image?: string;
   order_id: string;
   prefill?: {
     name?: string;
@@ -108,28 +117,28 @@ function loadRazorpayScript(): Promise<boolean> {
   if (window.Razorpay) return Promise.resolve(true);
   if (razorpayScriptPromise) return razorpayScriptPromise;
 
-  razorpayScriptPromise = new Promise<boolean>((resolve) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
-    );
-    if (existing) {
-      existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
-      existing.addEventListener(
-        'error',
-        () => {
-          razorpayScriptPromise = null;
-          resolve(false);
-        },
-        { once: true }
-      );
-      return;
-    }
+  const staleScript = document.querySelector<HTMLScriptElement>(
+    'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+  );
+  if (staleScript) {
+    staleScript.remove();
+  }
 
+  razorpayScriptPromise = new Promise<boolean>((resolve) => {
     const script = document.createElement('script');
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.async = true;
-    script.onload = () => resolve(Boolean(window.Razorpay));
+    script.onload = () => {
+      if (window.Razorpay) {
+        resolve(true);
+      } else {
+        script.remove();
+        razorpayScriptPromise = null;
+        resolve(false);
+      }
+    };
     script.onerror = () => {
+      script.remove();
       razorpayScriptPromise = null;
       resolve(false);
     };
@@ -168,7 +177,12 @@ export function PricingCheckoutNotice() {
     async (target: PendingUpiCheckout, showSyncMessage: boolean) => {
       try {
         setCheckingStatus(true);
-        const res = await fetch('/api/account', { cache: 'no-store' });
+        const res = await fetch('/api/payments/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ orderId: target.orderId }),
+        });
         if (!res.ok) {
           if (showSyncMessage) {
             setStatusMessage(
@@ -178,23 +192,36 @@ export function PricingCheckoutNotice() {
           return;
         }
         const data = (await res.json()) as {
-          orders?: Array<{
-            razorpayOrderId: string;
-            razorpayPaymentId: string | null;
-          }>;
+          status?: 'paid' | 'authorized' | 'failed' | 'pending';
+          paymentId?: string | null;
         };
-        const matched = data.orders?.find((o) => o.razorpayOrderId === target.orderId);
-        if (matched) {
+
+        if (data.status === 'paid') {
           clearPendingUpiCheckout();
           setPendingUpi(null);
           router.push(
             `/account?payment=success&pack=${target.packId}&paymentId=${encodeURIComponent(
-              matched.razorpayPaymentId || ''
+              data.paymentId || ''
             )}`
           );
           router.refresh();
           return;
         }
+
+        if (data.status === 'authorized') {
+          setStatusMessage(
+            'Payment authorized — awaiting automatic capture from Razorpay. Tap Check Payment Status again in a few seconds.'
+          );
+          return;
+        }
+
+        if (data.status === 'failed') {
+          clearPendingUpiCheckout();
+          setPendingUpi(null);
+          setStatusMessage(null);
+          return;
+        }
+
         if (showSyncMessage) {
           setStatusMessage(
             'Still syncing with Razorpay — if money was debited via UPI, credits usually arrive within 15–30 seconds. Tap Check again or open Account.'
@@ -232,9 +259,15 @@ export function PricingCheckoutNotice() {
       }
     };
 
+    const onPendingUpdated = () => {
+      syncPending(false);
+    };
+
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener(PENDING_UPI_UPDATED_EVENT, onPendingUpdated);
     return () => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener(PENDING_UPI_UPDATED_EVENT, onPendingUpdated);
     };
   }, [checkPendingPayment]);
 
@@ -366,6 +399,7 @@ export function RazorpayCheckoutButton({
         currency: orderData.currency,
         name: 'Merit',
         description: orderData.pack.description,
+        image: `${window.location.origin}/icons/icon-192.png`,
         order_id: orderData.orderId,
         prefill: {
           name: orderData.prefill.name || undefined,
@@ -385,12 +419,30 @@ export function RazorpayCheckoutButton({
             const verifyRes = await fetch('/api/payments/verify', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(response),
+              body: JSON.stringify({
+                order_id: orderData.orderId,
+                ...response,
+              }),
             });
             const verifyData = (await verifyRes.json().catch(() => ({}))) as {
               success?: boolean;
+              pending?: boolean;
+              message?: string;
               error?: string;
             };
+            if (verifyRes.status === 202 || verifyData.pending) {
+              savePendingUpiCheckout({
+                orderId: orderData.orderId,
+                packId,
+                startedAt: Date.now(),
+              });
+              setError(
+                verifyData.message ||
+                  `Payment ${response.razorpay_payment_id} is authorized and awaiting capture. Credits will unlock automatically once captured.`
+              );
+              setStatus('idle');
+              return;
+            }
             if (!verifyRes.ok || !verifyData.success) {
               throw new Error(
                 verifyData.error ||
@@ -417,7 +469,6 @@ export function RazorpayCheckoutButton({
       });
 
       rzp.on('payment.failed', (failure) => {
-        clearPendingUpiCheckout();
         setError(
           failure?.error?.description ||
             'Payment failed or was declined. No amount was credited; please try again.'

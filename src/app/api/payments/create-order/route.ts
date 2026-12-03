@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth/server';
 import { getDb, paymentOrders } from '@/db';
@@ -37,7 +38,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const receipt = `merit_${pack.id === 'board-pass' ? 'bp' : 'st'}_${Date.now().toString(36)}`;
+    const receipt = `merit_${pack.id === 'board-pass' ? 'bp' : 'st'}_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
     const rzpOrder = await createRazorpayOrder(
       {
         amountPaise: pack.amountPaise,

@@ -26,6 +26,7 @@ export default auth.middleware({
     '/api/evaluate',
     '/api/payments/create-order',
     '/api/payments/verify',
+    '/api/payments/status',
     '/api/webhooks/razorpay',
   ],
 });

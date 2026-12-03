@@ -6,7 +6,7 @@ import { getPaidPack, type PaidPackId } from '@/lib/razorpay';
 export interface FulfillPaidOrderParams {
   orderId: string;
   paymentId: string;
-  source: 'verify' | 'webhook';
+  source: 'verify' | 'webhook' | 'poll';
   expectedUserId?: string;
   expectedAmountPaise?: number;
   expectedCurrency?: string;

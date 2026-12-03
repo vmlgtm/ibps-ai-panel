@@ -1,9 +1,61 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, CheckCircle2, Loader2 } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
 import { authClient } from '@/lib/auth/client';
+
+const PENDING_UPI_STORAGE_KEY = 'merit_pending_upi_checkout';
+const PENDING_UPI_TTL_MS = 30 * 60 * 1000;
+
+interface PendingUpiCheckout {
+  orderId: string;
+  packId: 'starter' | 'board-pass';
+  startedAt: number;
+}
+
+function readPendingUpiCheckout(): PendingUpiCheckout | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PENDING_UPI_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PendingUpiCheckout>;
+    if (
+      typeof parsed.orderId !== 'string' ||
+      (parsed.packId !== 'starter' && parsed.packId !== 'board-pass') ||
+      typeof parsed.startedAt !== 'number'
+    ) {
+      localStorage.removeItem(PENDING_UPI_STORAGE_KEY);
+      return null;
+    }
+    if (Date.now() - parsed.startedAt > PENDING_UPI_TTL_MS) {
+      localStorage.removeItem(PENDING_UPI_STORAGE_KEY);
+      return null;
+    }
+    return {
+      orderId: parsed.orderId,
+      packId: parsed.packId,
+      startedAt: parsed.startedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePendingUpiCheckout(data: PendingUpiCheckout): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(PENDING_UPI_STORAGE_KEY, JSON.stringify(data));
+  } catch {}
+}
+
+function clearPendingUpiCheckout(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(PENDING_UPI_STORAGE_KEY);
+  } catch {}
+}
 
 interface RazorpaySuccessResponse {
   razorpay_order_id: string;
@@ -62,10 +114,14 @@ function loadRazorpayScript(): Promise<boolean> {
     );
     if (existing) {
       existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
-      existing.addEventListener('error', () => {
-        razorpayScriptPromise = null;
-        resolve(false);
-      }, { once: true });
+      existing.addEventListener(
+        'error',
+        () => {
+          razorpayScriptPromise = null;
+          resolve(false);
+        },
+        { once: true }
+      );
       return;
     }
 
@@ -101,19 +157,153 @@ interface CreateOrderResponse {
 }
 
 export function PricingCheckoutNotice() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const checkoutPack = searchParams.get('checkout');
-  if (checkoutPack !== 'starter' && checkoutPack !== 'board-pass') return null;
+  const [pendingUpi, setPendingUpi] = useState<PendingUpiCheckout | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const packName = checkoutPack === 'board-pass' ? 'Complete Board Pass' : 'Starter Pack';
+  const checkPendingPayment = useCallback(
+    async (target: PendingUpiCheckout, showSyncMessage: boolean) => {
+      try {
+        setCheckingStatus(true);
+        const res = await fetch('/api/account', { cache: 'no-store' });
+        if (!res.ok) {
+          if (showSyncMessage) {
+            setStatusMessage(
+              'Unable to verify payment status right now. Please open Account or try again.'
+            );
+          }
+          return;
+        }
+        const data = (await res.json()) as {
+          orders?: Array<{
+            razorpayOrderId: string;
+            razorpayPaymentId: string | null;
+          }>;
+        };
+        const matched = data.orders?.find((o) => o.razorpayOrderId === target.orderId);
+        if (matched) {
+          clearPendingUpiCheckout();
+          setPendingUpi(null);
+          router.push(
+            `/account?payment=success&pack=${target.packId}&paymentId=${encodeURIComponent(
+              matched.razorpayPaymentId || ''
+            )}`
+          );
+          router.refresh();
+          return;
+        }
+        if (showSyncMessage) {
+          setStatusMessage(
+            'Still syncing with Razorpay — if money was debited via UPI, credits usually arrive within 15–30 seconds. Tap Check again or open Account.'
+          );
+        }
+      } catch {
+        if (showSyncMessage) {
+          setStatusMessage(
+            'Still syncing with Razorpay — if money was debited via UPI, check your Account page shortly.'
+          );
+        }
+      } finally {
+        setCheckingStatus(false);
+      }
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    const syncPending = (autoCheck: boolean) => {
+      const current = readPendingUpiCheckout();
+      setPendingUpi(current);
+      if (current && autoCheck) {
+        void checkPendingPayment(current, false);
+      }
+    };
+
+    queueMicrotask(() => {
+      syncPending(true);
+    });
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncPending(true);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [checkPendingPayment]);
+
+  const handleDismissPending = () => {
+    clearPendingUpiCheckout();
+    setPendingUpi(null);
+    setStatusMessage(null);
+  };
 
   return (
-    <div className="rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 flex items-center gap-2.5 text-xs text-[#312E81]">
-      <CheckCircle2 className="w-4 h-4 text-[#4F46E5] shrink-0" />
-      <span>
-        Signed in! Click <strong>Get {packName}</strong> below to complete your Razorpay UPI or
-        card checkout.
-      </span>
+    <div className="space-y-3">
+      {pendingUpi && (
+        <div className="rounded-2xl border border-[#FDE68A] bg-[#FEFCE8] px-4 py-3.5 text-xs text-[#92400E] space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1">
+              <p className="font-semibold text-[#78350F]">
+                Returning from UPI payment (
+                {pendingUpi.packId === 'board-pass' ? 'Complete Board Pass' : 'Starter Pack'})?
+              </p>
+              <p className="leading-relaxed">
+                {statusMessage ||
+                  'If your browser reloaded while approving UPI in GPay/PhonePe/Paytm, tap below to verify and open your credits.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleDismissPending}
+              aria-label="Dismiss payment status notice"
+              className="min-w-8 min-h-8 flex items-center justify-center rounded-lg text-[#B45309] hover:bg-[#FEF3C7] cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" strokeWidth={1.75} />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={checkingStatus}
+              onClick={() => void checkPendingPayment(pendingUpi, true)}
+              className="min-h-10 px-3.5 py-2 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              {checkingStatus ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" strokeWidth={1.75} />
+              )}
+              <span>{checkingStatus ? 'Checking...' : 'Check Payment Status'}</span>
+            </button>
+            <Link
+              href="/account"
+              className="min-h-10 px-3 py-2 rounded-xl bg-white hover:bg-[#FEF3C7] border border-[#FDE68A] text-[#92400E] font-semibold text-xs inline-flex items-center"
+            >
+              Open Account
+            </Link>
+          </div>
+        </div>
+      )}
+
+      {(checkoutPack === 'starter' || checkoutPack === 'board-pass') && (
+        <div className="rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 flex items-center gap-2.5 text-xs text-[#312E81]">
+          <CheckCircle2 className="w-4 h-4 text-[#4F46E5] shrink-0" />
+          <span>
+            Signed in! Click{' '}
+            <strong>
+              Get {checkoutPack === 'board-pass' ? 'Complete Board Pass' : 'Starter Pack'}
+            </strong>{' '}
+            below to complete your Razorpay UPI or card checkout.
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -183,7 +373,10 @@ export function RazorpayCheckoutButton({
         },
         theme: { color: '#4F46E5' },
         modal: {
-          ondismiss: () => setStatus('idle'),
+          ondismiss: () => {
+            clearPendingUpiCheckout();
+            setStatus('idle');
+          },
         },
         handler: async (response) => {
           setStatus('verifying');
@@ -205,6 +398,7 @@ export function RazorpayCheckoutButton({
               );
             }
 
+            clearPendingUpiCheckout();
             router.push(
               `/account?payment=success&pack=${packId}&paymentId=${encodeURIComponent(
                 response.razorpay_payment_id
@@ -223,6 +417,7 @@ export function RazorpayCheckoutButton({
       });
 
       rzp.on('payment.failed', (failure) => {
+        clearPendingUpiCheckout();
         setError(
           failure?.error?.description ||
             'Payment failed or was declined. No amount was credited; please try again.'
@@ -230,6 +425,11 @@ export function RazorpayCheckoutButton({
         setStatus('idle');
       });
 
+      savePendingUpiCheckout({
+        orderId: orderData.orderId,
+        packId,
+        startedAt: Date.now(),
+      });
       rzp.open();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to start checkout.');
@@ -251,7 +451,7 @@ export function RazorpayCheckoutButton({
         type="button"
         onClick={handleCheckout}
         disabled={busy}
-        className={`w-full py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+        className={`w-full min-h-11 py-3 sm:py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
           popular
             ? 'bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_2px_0_#000] active:translate-y-0.5'
             : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'

@@ -12,6 +12,7 @@ interface WebcamMirrorProps {
   isCameraOn?: boolean;
   onToggleCamera?: () => void;
   onSnapshotsChange?: (snapshots: string[]) => void;
+  compact?: boolean;
   className?: string;
 }
 
@@ -24,6 +25,7 @@ export function WebcamMirror({
   isCameraOn: externalCameraOn,
   onToggleCamera,
   onSnapshotsChange,
+  compact = false,
   className,
 }: WebcamMirrorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -42,12 +44,14 @@ export function WebcamMirror({
 
     try {
       const canvas = document.createElement('canvas');
-      canvas.width = 320;
-      canvas.height = 240;
+      const maxDim = 320;
+      const scale = Math.min(maxDim / video.videoWidth, maxDim / video.videoHeight, 1);
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Draw current video frame scaled to 320x240 for efficient bandwidth & token usage
+      // Draw current video frame preserving natural portrait/landscape aspect ratio
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
 
@@ -214,10 +218,14 @@ export function WebcamMirror({
       )}
 
       {/* Top-Right: Snapshot & Camera Controls */}
-      <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
-        {snapshots.length > 0 && (
+      <div
+        className={`absolute flex items-center gap-1.5 z-10 ${
+          compact ? 'top-1.5 right-1.5' : 'top-2 right-2'
+        }`}
+      >
+        {!compact && snapshots.length > 0 && (
           <div
-            className="flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-white/90 backdrop-blur-md text-[10px] font-mono text-[#18181B] border border-[#E4E4E7] shadow-2xs"
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-white/90 sm:backdrop-blur-md text-[10px] font-mono text-[#18181B] border border-[#E4E4E7] shadow-2xs"
             title={`${snapshots.length} posture snapshots recorded`}
           >
             <Camera className="w-3 h-3 text-[#4F46E5]" strokeWidth={1.75} />
@@ -227,7 +235,8 @@ export function WebcamMirror({
         <button
           type="button"
           onClick={handleToggle}
-          className="opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-lg bg-white/90 hover:bg-white backdrop-blur-md text-[#52525B] hover:text-[#18181B] border border-[#E4E4E7] shadow-2xs cursor-pointer"
+          aria-label={isCameraActive ? 'Turn off camera' : 'Turn on camera'}
+          className="opacity-95 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-opacity p-1.5 rounded-lg bg-white/90 hover:bg-white sm:backdrop-blur-md text-[#52525B] hover:text-[#18181B] border border-[#E4E4E7] shadow-2xs cursor-pointer"
           title={isCameraActive ? 'Turn off camera' : 'Turn on camera'}
         >
           {isCameraActive ? (
@@ -239,7 +248,13 @@ export function WebcamMirror({
       </div>
 
       {/* Bottom-Left: Self-View Nameplate */}
-      <div className="absolute bottom-2 left-2 px-2.5 py-1 rounded-xl bg-white/90 backdrop-blur-md border border-[#E4E4E7] flex items-center gap-1.5 max-w-[calc(100%-16px)] z-10 shadow-2xs">
+      <div
+        className={`absolute rounded-xl bg-white/90 sm:backdrop-blur-md border border-[#E4E4E7] flex items-center gap-1.5 z-10 shadow-2xs ${
+          compact
+            ? 'bottom-1.5 left-1.5 px-2 py-0.5 max-w-[calc(100%-12px)]'
+            : 'bottom-2 left-2 px-2.5 py-1 max-w-[calc(100%-16px)]'
+        }`}
+      >
         {isMicMuted ? (
           <MicOff className="w-3 h-3 text-[#E11D48] shrink-0" strokeWidth={1.75} />
         ) : (
@@ -252,8 +267,12 @@ export function WebcamMirror({
             }}
           />
         )}
-        <span className="text-xs font-semibold text-[#18181B] truncate">
-          You · {candidateName}
+        <span
+          className={`font-semibold text-[#18181B] truncate ${
+            compact ? 'text-[10px]' : 'text-xs'
+          }`}
+        >
+          {compact ? 'You' : `You · ${candidateName}`}
         </span>
       </div>
     </div>

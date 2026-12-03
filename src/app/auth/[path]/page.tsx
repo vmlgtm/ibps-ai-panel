@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
+import { InAppBrowserBanner } from '@/components/InAppBrowserBanner';
 import { authClient } from '@/lib/auth/client';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 
@@ -51,6 +52,7 @@ function AuthCardContent() {
       }}
     >
       <SiteHeader showStartCta={false} />
+      <InAppBrowserBanner context="auth" />
 
       <main className="flex-1 flex items-center justify-center px-4 py-10">
         <div className="w-full max-w-md rounded-2xl border border-[#E4E4E7] bg-white p-6 sm:p-7 shadow-[0_8px_30px_rgba(24,24,27,0.06)] space-y-5">

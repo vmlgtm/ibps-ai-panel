@@ -31,9 +31,33 @@ export function setUiSoundMuted(muted: boolean): void {
 }
 
 let sharedAudioCtx: AudioContext | null = null;
+let externalAudioCtx: AudioContext | null = null;
+
+/**
+ * Lets the live interview room share its single unlocked AudioContext with UI micro-sounds
+ * so iOS Safari and mobile Chrome never open a 3rd concurrent AudioContext.
+ */
+export function setSharedAudioContext(ctx: AudioContext | null): void {
+  externalAudioCtx = ctx;
+}
+
+/**
+ * Synchronously creates or resumes the UI AudioContext inside a user tap handler.
+ */
+export function unlockUiAudio(): void {
+  getAudioContext();
+}
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
+
+  if (externalAudioCtx && externalAudioCtx.state !== 'closed') {
+    if (externalAudioCtx.state === 'suspended') {
+      externalAudioCtx.resume().catch(() => {});
+    }
+    return externalAudioCtx;
+  }
+
   const AudioCtxClass =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

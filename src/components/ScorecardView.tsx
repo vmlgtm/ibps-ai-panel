@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   CandidateProfile,
   EvaluationReport,
@@ -11,6 +12,7 @@ import {
 import {
   Printer,
   ArrowRight,
+  ArrowLeft,
   RotateCcw,
   ChevronDown,
   ChevronUp,
@@ -25,6 +27,8 @@ import {
   ExternalLink,
   Target,
   Calculator,
+  Share2,
+  Check,
 } from 'lucide-react';
 
 interface ScorecardViewProps {
@@ -53,6 +57,7 @@ export function ScorecardView({
   // Segmented toggle for right column: 'debrief' (default) vs 'transcript'
   const [rightView, setRightView] = useState<'debrief' | 'transcript'>('debrief');
   const [showStudyBrief, setShowStudyBrief] = useState<boolean>(true);
+  const [shareCopied, setShareCopied] = useState<boolean>(false);
 
   // Interactive 80:20 Final Merit Calculator state
   const [calcExam, setCalcExam] = useState<'IBPS PO' | 'SBI PO'>(profile.targetExam);
@@ -90,6 +95,37 @@ export function ScorecardView({
 
   // Convert 100-mark interview score into 20-mark final merit equivalent (80:20 formula)
   const mainsWeightageEquivalent = ((report.overallScore * 20) / 100).toFixed(2);
+
+  const handleShareScorecard = async () => {
+    if (typeof window === 'undefined') return;
+    const topStrength = report.topStrengths?.[0] ? `\nStrength: ${report.topStrengths[0]}` : '';
+    const summaryText = [
+      `Merit ${profile.targetExam} Mock Scorecard`,
+      `Score: ${report.overallScore}/100 (${report.verdict})`,
+      `80:20 Weightage: ${mainsWeightageEquivalent}/20${topStrength}`,
+      `Practice at ${window.location.origin}`,
+    ].join('\n');
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Merit ${profile.targetExam} Scorecard — ${report.overallScore}/100`,
+          text: summaryText,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard?.writeText(summaryText);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
 
   // Verdict theme helper (Crisp Editorial)
   const getVerdictTheme = (verdict: EvaluationReport['verdict'], score: number) => {
@@ -194,8 +230,13 @@ export function ScorecardView({
   return (
     <div className="max-w-7xl mx-auto space-y-6 py-6 px-4 sm:px-6">
       {/* Top Brand Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#E4E4E7] print:hidden">
-        <div className="flex items-center gap-2.5">
+      <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E4E4E7] print:hidden">
+        <Link
+          href="/"
+          className="flex items-center gap-2 hover:opacity-80 transition-opacity"
+          aria-label="Back to Merit home"
+        >
+          <ArrowLeft className="w-4 h-4 text-[#71717A] sm:hidden" strokeWidth={1.75} />
           <span className="grid grid-cols-2 gap-0.5 shrink-0" aria-hidden="true">
             <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
             <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
@@ -205,12 +246,13 @@ export function ScorecardView({
           <span className="font-display font-bold text-lg tracking-tight text-[#18181B]">
             Merit
           </span>
-          <span className="text-xs text-[#71717A] font-medium">
+          <span className="hidden sm:inline text-xs text-[#71717A] font-medium">
             IBPS &amp; SBI PO
           </span>
-        </div>
+        </Link>
         <div className="text-xs font-mono text-[#71717A]">
-          Executive Scorecard &amp; Board Deliberation
+          <span className="sm:hidden">Scorecard</span>
+          <span className="hidden sm:inline">Executive Scorecard &amp; Board Deliberation</span>
         </div>
       </div>
 
@@ -239,8 +281,8 @@ export function ScorecardView({
         </div>
 
         {/* Right: Score Display + Mains 80:20 Weightage + Action Buttons */}
-        <div className="flex flex-wrap items-center gap-4 sm:gap-6 self-stretch md:self-auto justify-between md:justify-end">
-          <div className="flex items-center gap-5 p-3 sm:px-4 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA]">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-4 sm:gap-6 self-stretch md:self-auto justify-between md:justify-end">
+          <div className="flex items-center justify-between sm:justify-start gap-5 p-3 sm:px-4 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA]">
             <div>
               <span className="text-[10px] uppercase font-mono tracking-wider text-[#71717A] block">
                 Interview score
@@ -276,40 +318,61 @@ export function ScorecardView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 print:hidden">
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="px-3 py-2 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-              title="Print official merit evaluation scorecard"
-            >
-              <Printer className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
-              <span className="hidden sm:inline">Print</span>
-            </button>
-            <button
-              type="button"
-              onClick={onRetrySameRound || onPracticeAgain}
-              className="px-3 py-2 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-              title="Retry this exact round keeping the current interview dossier"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
-              <span className="hidden sm:inline">Retry Same Round</span>
-            </button>
-            {weakestDrillSeat && onDrillWeakestSeat && (
+          <div className="w-full md:w-auto flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 print:hidden">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => onDrillWeakestSeat(weakestDrillSeat)}
-                className="px-3 py-2 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#4F46E5] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
-                title={`Practice 1-on-1 with Seat ${weakestDrillSeat} to strengthen your lowest-scoring area`}
+                onClick={() => void handleShareScorecard()}
+                className="min-h-10 sm:min-h-0 px-3 py-2 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Share or copy scorecard summary"
               >
-                <Target className="w-3.5 h-3.5 text-[#4F46E5]" strokeWidth={1.75} />
-                <span className="hidden sm:inline">Drill Seat {weakestDrillSeat}</span>
+                {shareCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[#0D9488]" strokeWidth={2} />
+                    <span>Copied!</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+                    <span>Share</span>
+                  </>
+                )}
               </button>
-            )}
+              <button
+                type="button"
+                onClick={onRetrySameRound || onPracticeAgain}
+                className="min-h-10 sm:min-h-0 px-3 py-2 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Retry this exact round keeping the current interview dossier"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+                <span className="sm:hidden">Retry</span>
+                <span className="hidden sm:inline">Retry Same Round</span>
+              </button>
+              {weakestDrillSeat && onDrillWeakestSeat && (
+                <button
+                  type="button"
+                  onClick={() => onDrillWeakestSeat(weakestDrillSeat)}
+                  className="min-h-10 sm:min-h-0 px-3 py-2 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] hover:bg-[#E0E7FF] text-[#4F46E5] text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                  title={`Practice 1-on-1 with Seat ${weakestDrillSeat} to strengthen your lowest-scoring area`}
+                >
+                  <Target className="w-3.5 h-3.5 text-[#4F46E5]" strokeWidth={1.75} />
+                  <span>Drill Seat {weakestDrillSeat}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="min-h-10 sm:min-h-0 px-3 py-2 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                title="Print official merit evaluation scorecard"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+                <span>Print</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={onNextRound || onPracticeAgain}
-              className="px-3.5 py-2 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer shadow-[0_2px_0_#000] active:translate-y-0.5"
+              className="w-full sm:w-auto min-h-11 sm:min-h-0 order-first sm:order-last px-3.5 py-2 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-[0_2px_0_#000] active:translate-y-0.5"
               title="Save questions to exclusion memory and start next round with fresh angles"
             >
               <span>Next Round (Fresh Questions)</span>
@@ -373,7 +436,7 @@ export function ScorecardView({
                     step={0.25}
                     value={clampedMainsScore}
                     onChange={(e) => setMainsScore(Number(e.target.value))}
-                    className="w-20 px-2 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-right font-mono text-xs text-[#18181B] focus:outline-none focus:border-[#4F46E5]"
+                    className="w-20 px-2 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-right font-mono text-base sm:text-xs text-[#18181B] focus:outline-none focus:border-[#4F46E5]"
                   />
                   <span className="text-[11px] font-mono text-[#71717A]">/ {mainsMax}</span>
                 </div>
@@ -390,7 +453,7 @@ export function ScorecardView({
               />
             </div>
 
-            <div className="pt-2 border-t border-[#F4F4F5] flex items-center justify-between gap-2 text-xs">
+            <div className="pt-2 border-t border-[#F4F4F5] flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="text-[11px] font-mono text-[#52525B] space-x-2">
                 <span>Mains (80%): <strong className="text-[#18181B]">{mainsWeighted.toFixed(2)}</strong></span>
                 <span>+</span>
@@ -795,7 +858,7 @@ export function ScorecardView({
 
         {/* Right Column (Question-by-Question Debrief & Raw Transcript) */}
         <div className="lg:col-span-7 space-y-4">
-          <div className="flex items-center justify-between gap-3 pb-2 border-b border-[#E4E4E7] print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-[#E4E4E7] print:hidden">
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-display font-bold text-[#18181B]">
                 Question-by-Question Debrief
@@ -921,9 +984,9 @@ export function ScorecardView({
                   key={entry.id}
                   className={`p-3.5 rounded-2xl border text-xs ${
                     entry.speaker === 'candidate'
-                      ? 'bg-[#EEF2FF] border-[#C7D2FE] ml-8 text-[#18181B]'
+                      ? 'bg-[#EEF2FF] border-[#C7D2FE] ml-3 sm:ml-8 text-[#18181B]'
                       : entry.speaker === 'panelist'
-                      ? 'bg-white border-[#E4E4E7] mr-8 text-[#3F3F46]'
+                      ? 'bg-white border-[#E4E4E7] mr-3 sm:mr-8 text-[#3F3F46]'
                       : 'bg-[#F4F4F5] border-[#E4E4E7] text-[#71717A] text-center italic'
                   }`}
                 >

@@ -32,6 +32,7 @@ import {
   playHandoffTick,
   playDoneSpeakingPop,
   playToggleClick,
+  setSharedAudioContext,
 } from './ui-sound';
 
 export type LiveSessionStatus =
@@ -73,10 +74,38 @@ export interface PanelBoardLiveControllerOptions {
   thinkingLevel?: 'minimal' | 'low' | 'medium';
   micInputMode?: MicInputMode;
   micDeviceId?: string;
+  audioContext?: AudioContext;
   profile: CandidateProfile;
   dossier: PreInterviewDossier;
   initialSeat?: PanelSeatId;
   callbacks?: PanelBoardControllerCallbacks;
+}
+
+type ScreenWakeLockSentinel = {
+  released: boolean;
+  release: () => Promise<void>;
+};
+
+/**
+ * Synchronously creates and resumes a single hardware-rate AudioContext inside a user tap handler
+ * before any async network calls, preventing iOS Safari user-gesture audio lockouts.
+ */
+export function createUnlockedAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioContextClass =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextClass) return null;
+
+  try {
+    const ctx = new AudioContextClass();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    return ctx;
+  } catch {
+    return null;
+  }
 }
 
 const DEFAULT_LIVE_MODEL = 'gemini-4-live';
@@ -262,8 +291,13 @@ export class PanelBoardLiveController {
     } | null>;
   } | null = null;
 
-  // Audio Pipeline - Mic Input
+  // Audio Pipeline - Mic Input & Mobile Lifecycle
   private selectedMicDeviceId?: string;
+  private preUnlockedAudioContext?: AudioContext;
+  private wakeLockSentinel: ScreenWakeLockSentinel | null = null;
+  private handleVisibilityChangeBound: (() => void) | null = null;
+  private handleOnlineBound: (() => void) | null = null;
+  private handleOfflineBound: (() => void) | null = null;
   private isRecoveringMic = false;
   private handleDeviceChangeBound: (() => void) | null = null;
   private micStream: MediaStream | null = null;
@@ -310,6 +344,7 @@ export class PanelBoardLiveController {
     this.thinkingLevel = options.thinkingLevel;
     this.micInputMode = options.micInputMode || 'auto';
     this.selectedMicDeviceId = options.micDeviceId || undefined;
+    this.preUnlockedAudioContext = options.audioContext;
     this.profile = options.profile;
     this.dossier = options.dossier;
     this.activeSeat = options.initialSeat || 1;
@@ -343,10 +378,14 @@ export class PanelBoardLiveController {
       this.setStatus('connecting');
       this.isAwaitingPanelistResponse = true;
 
-      // 1. Initialize browser audio contexts and mic capture
+      // 1. Initialize unified browser audio context and mic capture
       await this.initAudioPipeline();
 
-      // 2. Connect to the active seat
+      // 2. Keep mobile screen awake and monitor background/network transitions
+      this.registerLifecycleListeners();
+      void this.acquireWakeLock();
+
+      // 3. Connect to the active seat
       await this.connectToSeat(this.activeSeat);
       playJoinChime();
     } catch (err) {
@@ -356,6 +395,26 @@ export class PanelBoardLiveController {
       this.callbacks.onError?.(error);
       throw error;
     }
+  }
+
+  /**
+   * Manually retries connecting to the current panelist seat after a network drop,
+   * preserving transcript, session resumption handle, and credits.
+   */
+  public async reconnectCurrentSeat(): Promise<void> {
+    if (this.isDestroyed || this.isIntentionallyClosing || this.isReconnecting) return;
+
+    if (this.playbackContext?.state === 'suspended') {
+      void this.playbackContext.resume().catch(() => {});
+    }
+    void this.acquireWakeLock();
+    this.reconnectAttempts = 0;
+
+    if (!this.micStream || this.micStream.getAudioTracks()[0]?.readyState !== 'live') {
+      void this.recoverMicrophone();
+    }
+
+    await this.handleUnexpectedDisconnect(this.activeSeat);
   }
 
   /**
@@ -373,6 +432,9 @@ export class PanelBoardLiveController {
     this.discardPrewarmedSeat();
     this.flushPanelistTranscript();
     this.flushCandidateTranscript();
+    this.unregisterLifecycleListeners();
+    this.releaseWakeLock();
+    setSharedAudioContext(null);
 
     if (
       this.handleDeviceChangeBound &&
@@ -411,7 +473,7 @@ export class PanelBoardLiveController {
       this.micStream = null;
     }
 
-    // Cleanup Mic AudioContext
+    // Cleanup Mic Audio Nodes
     if (this.micWorkletNode) {
       this.micWorkletNode.port.onmessage = null;
       this.micWorkletNode.disconnect();
@@ -429,14 +491,8 @@ export class PanelBoardLiveController {
       this.micMuteGain.disconnect();
       this.micMuteGain = null;
     }
-    if (this.micContext && this.micContext.state !== 'closed') {
-      try {
-        await this.micContext.close();
-      } catch {}
-      this.micContext = null;
-    }
 
-    // Cleanup Playback AudioContext
+    // Cleanup Playback Audio Nodes
     if (this.playbackGainNode) {
       this.playbackGainNode.disconnect();
       this.playbackGainNode = null;
@@ -449,12 +505,23 @@ export class PanelBoardLiveController {
       this.analyserNode.disconnect();
       this.analyserNode = null;
     }
+
+    // Close AudioContext(s) cleanly without double-closing when micContext & playbackContext share one instance
+    const distinctMicContext =
+      this.micContext && this.micContext !== this.playbackContext ? this.micContext : null;
+    if (distinctMicContext && distinctMicContext.state !== 'closed') {
+      try {
+        await distinctMicContext.close();
+      } catch {}
+    }
     if (this.playbackContext && this.playbackContext.state !== 'closed') {
       try {
         await this.playbackContext.close();
       } catch {}
-      this.playbackContext = null;
     }
+    this.micContext = null;
+    this.playbackContext = null;
+    this.preUnlockedAudioContext = undefined;
 
     this.callbacks.onAudioLevel?.('panelist', 0);
     this.callbacks.onAudioLevel?.('candidate', 0);
@@ -914,6 +981,88 @@ export class PanelBoardLiveController {
   // Audio Pipeline Setup & Processing
   // ==========================================
 
+  private async acquireWakeLock(): Promise<void> {
+    if (this.isDestroyed || typeof navigator === 'undefined') return;
+    const wakeLockApi = (
+      navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<ScreenWakeLockSentinel> };
+      }
+    ).wakeLock;
+    if (!wakeLockApi?.request) return;
+    if (this.wakeLockSentinel && !this.wakeLockSentinel.released) return;
+
+    try {
+      this.wakeLockSentinel = await wakeLockApi.request('screen');
+    } catch {
+      // Silently ignore when battery saver or browser policy denies Wake Lock
+    }
+  }
+
+  private releaseWakeLock(): void {
+    const sentinel = this.wakeLockSentinel;
+    this.wakeLockSentinel = null;
+    if (sentinel && !sentinel.released) {
+      void sentinel.release().catch(() => {});
+    }
+  }
+
+  private registerLifecycleListeners(): void {
+    if (typeof document !== 'undefined' && !this.handleVisibilityChangeBound) {
+      this.handleVisibilityChangeBound = () => {
+        if (this.isDestroyed || document.visibilityState !== 'visible') return;
+        if (this.playbackContext?.state === 'suspended') {
+          void this.playbackContext.resume().catch(() => {});
+        }
+        void this.acquireWakeLock();
+        const activeTrack = this.micStream?.getAudioTracks()[0];
+        if (!activeTrack || activeTrack.readyState !== 'live') {
+          void this.recoverMicrophone();
+        }
+      };
+      document.addEventListener('visibilitychange', this.handleVisibilityChangeBound);
+    }
+
+    if (typeof window !== 'undefined') {
+      if (!this.handleOfflineBound) {
+        this.handleOfflineBound = () => {
+          if (this.isDestroyed || this.isIntentionallyClosing) return;
+          this.callbacks.onReconnectingChange?.({
+            active: true,
+            message: 'Network offline — waiting for connection...',
+          });
+        };
+        window.addEventListener('offline', this.handleOfflineBound);
+      }
+
+      if (!this.handleOnlineBound) {
+        this.handleOnlineBound = () => {
+          if (this.isDestroyed || this.isIntentionallyClosing) return;
+          if (!this.activeSession && !this.isReconnecting && this.status === 'error') {
+            void this.reconnectCurrentSeat();
+          }
+        };
+        window.addEventListener('online', this.handleOnlineBound);
+      }
+    }
+  }
+
+  private unregisterLifecycleListeners(): void {
+    if (typeof document !== 'undefined' && this.handleVisibilityChangeBound) {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChangeBound);
+      this.handleVisibilityChangeBound = null;
+    }
+    if (typeof window !== 'undefined') {
+      if (this.handleOfflineBound) {
+        window.removeEventListener('offline', this.handleOfflineBound);
+        this.handleOfflineBound = null;
+      }
+      if (this.handleOnlineBound) {
+        window.removeEventListener('online', this.handleOnlineBound);
+        this.handleOnlineBound = null;
+      }
+    }
+  }
+
   private async initAudioPipeline(): Promise<void> {
     if (typeof window === 'undefined') return;
 
@@ -925,19 +1074,24 @@ export class PanelBoardLiveController {
       throw new Error('Web Audio API is not supported in this browser environment.');
     }
 
-    // 1. Broadcast Playback Context + Vocal Compression Chain (24kHz preferred with hardware fallback)
-    try {
-      this.playbackContext = new AudioContextClass({ sampleRate: 24000 });
-    } catch {
-      this.playbackContext = new AudioContextClass();
-    }
-    if (this.playbackContext.state === 'suspended') {
+    // 1. Unified Hardware-Rate AudioContext (shared across playback, mic capture & UI micro-sounds)
+    const sharedCtx =
+      this.preUnlockedAudioContext && this.preUnlockedAudioContext.state !== 'closed'
+        ? this.preUnlockedAudioContext
+        : new AudioContextClass();
+    this.preUnlockedAudioContext = undefined;
+
+    if (sharedCtx.state === 'suspended') {
       try {
-        await this.playbackContext.resume();
+        await sharedCtx.resume();
       } catch (err) {
-        console.warn('Playback AudioContext resume deferred:', err);
+        console.warn('Unified AudioContext resume deferred:', err);
       }
     }
+
+    this.playbackContext = sharedCtx;
+    this.micContext = sharedCtx;
+    setSharedAudioContext(sharedCtx);
 
     this.playbackGainNode = this.playbackContext.createGain();
     this.playbackGainNode.gain.value = 1;
@@ -960,15 +1114,7 @@ export class PanelBoardLiveController {
     // Start panelist RMS level monitoring loop (for speaking hysteresis)
     this.startPanelistLevelMeter();
 
-    // 2. Mic Context & Capture Nodes
-    this.micContext = new AudioContextClass();
-    if (this.micContext.state === 'suspended') {
-      try {
-        await this.micContext.resume();
-      } catch (err) {
-        console.warn('Mic AudioContext resume deferred:', err);
-      }
-    }
+    // 2. Mic Capture Nodes (AudioWorklet off-main-thread resampling from hardware rate -> 16kHz)
 
     // Mute gain node to prevent mic loopback into candidate speakers
     this.micMuteGain = this.micContext.createGain();
@@ -1047,15 +1193,30 @@ export class PanelBoardLiveController {
     if (!this.micContext || this.isDestroyed) return;
 
     const audioConstraints: MediaTrackConstraints = {
-      sampleRate: 16000,
-      channelCount: 1,
+      sampleRate: { ideal: 16000 },
+      channelCount: { ideal: 1 },
       echoCancellation: true,
       noiseSuppression: true,
       autoGainControl: true,
       ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
     };
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    } catch (err) {
+      // Fallback for budget Android / Bluetooth HFP headsets that reject sampleRate/channelCount/deviceId constraints
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        throw err;
+      }
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    }
     if (this.isDestroyed || !this.micContext) {
       stream.getTracks().forEach((t) => t.stop());
       return;
@@ -1323,8 +1484,8 @@ export class PanelBoardLiveController {
       this.nextPlayTime = startAt;
       this.isFirstChunkOfTurn = false;
     } else if (this.nextPlayTime < now) {
-      // Mid-turn packet jitter underrun: adapt lead up to 180ms so remaining chunks stay smooth
-      this.jitterBufferLeadSec = Math.min(0.18, this.jitterBufferLeadSec + 0.03);
+      // Mid-turn packet jitter underrun: adapt lead up to 240ms for 4G/5G mobile stability
+      this.jitterBufferLeadSec = Math.min(0.24, this.jitterBufferLeadSec + 0.03);
       this.nextPlayTime = now + 0.04;
     }
 
@@ -2618,12 +2779,13 @@ export class PanelBoardLiveController {
   private async handleUnexpectedDisconnect(seat: PanelSeatId): Promise<void> {
     if (this.isDestroyed || this.isIntentionallyClosing || this.isReconnecting) return;
 
-    if (this.reconnectAttempts >= 2) {
+    if (this.reconnectAttempts >= 5) {
       this.isAwaitingPanelistResponse = false;
       this.isModelGenerating = false;
+      this.callbacks.onReconnectingChange?.({ active: false });
       this.setStatus('error');
       this.callbacks.onError?.(
-        new Error('Live session disconnected unexpectedly. Please click Join & Start Interview to reconnect.')
+        new Error('Live session disconnected due to network drop. Tap Reconnect to resume your interview.')
       );
       return;
     }
@@ -2654,8 +2816,18 @@ export class PanelBoardLiveController {
     this.setStatus('connecting');
     this.callbacks.onReconnectingChange?.({
       active: true,
-      message: `Reconnecting to ${PANELISTS_BY_SEAT[seat].name} — your progress is saved...`,
+      message:
+        this.reconnectAttempts > 1
+          ? `Reconnecting to ${PANELISTS_BY_SEAT[seat].name} (attempt ${this.reconnectAttempts}/5)...`
+          : `Reconnecting to ${PANELISTS_BY_SEAT[seat].name} — your progress is saved...`,
     });
+
+    const delayMs = Math.min(7000, 800 * Math.pow(2, this.reconnectAttempts - 1));
+    await new Promise((r) => setTimeout(r, delayMs));
+    if (this.isDestroyed || this.isIntentionallyClosing) {
+      this.isReconnecting = false;
+      return;
+    }
 
     try {
       await this.connectToSeat(seat, {

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
+import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import {
   CandidateProfile,
@@ -21,6 +22,7 @@ import {
   RBI_FACTSHEET_SUMMARY,
 } from '@/lib/rbi-factsheet';
 import {
+  createUnlockedAudioContext,
   LiveSessionStatus,
   MicInputMode,
   PanelBoardLiveController,
@@ -29,9 +31,16 @@ import {
   isUiSoundMuted,
   playSpeakerTestChime,
   setUiSoundMuted,
+  unlockUiAudio,
 } from '@/lib/ui-sound';
 import { PanelistCard } from '@/components/PanelistCard';
 import { WebcamMirror } from '@/components/WebcamMirror';
+import { InAppBrowserBanner } from '@/components/InAppBrowserBanner';
+import {
+  getActiveSessionItem,
+  removeActiveSessionItem,
+  setActiveSessionItem,
+} from '@/lib/session-storage';
 import {
   Mic,
   MicOff,
@@ -57,6 +66,8 @@ import {
   RotateCcw,
   PauseCircle,
   Radio,
+  MoreHorizontal,
+  ArrowLeft,
 } from 'lucide-react';
 
 const GREENROOM_TIPS = [
@@ -108,9 +119,12 @@ export default function BoardroomPage() {
   const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
   const deviceNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Drawer state: null, 'chat', or 'dossier'
+  // Drawer & Mobile Responsive State
   const [activeDrawer, setActiveDrawer] = useState<'chat' | 'dossier' | null>(null);
   const [revealCurrentAffairs, setRevealCurrentAffairs] = useState<boolean>(false);
+  const [isTouchDevice, setIsTouchDevice] = useState<boolean>(false);
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(true);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState<boolean>(false);
 
   // Transcript & Subtitles
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
@@ -266,9 +280,35 @@ export default function BoardroomPage() {
           setMicInputMode(savedMode);
         }
       } catch {}
+      if (typeof window !== 'undefined') {
+        const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+        const desktop = window.matchMedia?.('(min-width: 1024px)').matches ?? window.innerWidth >= 1024;
+        setIsTouchDevice(coarse);
+        setIsDesktopViewport(desktop);
+        if (!desktop || coarse) {
+          setIsCameraOn(false);
+        }
+      }
       void refreshMicDevices();
     });
+
+    if (typeof window === 'undefined' || !window.matchMedia) {
+      return () => {
+        stopMicTest();
+      };
+    }
+
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onMqChange = (e: MediaQueryListEvent) => {
+      setIsDesktopViewport(e.matches);
+      if (e.matches) {
+        setMobileMoreOpen(false);
+      }
+    };
+    mq.addEventListener('change', onMqChange);
+
     return () => {
+      mq.removeEventListener('change', onMqChange);
       stopMicTest();
     };
   }, [refreshMicDevices, stopMicTest]);
@@ -283,12 +323,12 @@ export default function BoardroomPage() {
     activeSeatRef.current = activeSeat;
   }, [activeSeat]);
 
-  // 1. Initialize from sessionStorage on mount
+  // 1. Initialize from mobile-safe active session storage on mount
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     try {
-      const storedProfile = sessionStorage.getItem('ibps_candidate_profile');
+      const storedProfile = getActiveSessionItem('ibps_candidate_profile');
       if (storedProfile) {
         const parsed: CandidateProfile = JSON.parse(storedProfile);
         queueMicrotask(() => {
@@ -298,7 +338,7 @@ export default function BoardroomPage() {
           activeSeatRef.current = initial;
         });
       }
-      const storedDossier = sessionStorage.getItem('ibps_dossier');
+      const storedDossier = getActiveSessionItem('ibps_dossier');
       if (storedDossier) {
         const parsed = JSON.parse(storedDossier);
         queueMicrotask(() => {
@@ -306,7 +346,7 @@ export default function BoardroomPage() {
         });
       }
     } catch (err) {
-      console.warn('Error reading sessionStorage data:', err);
+      console.warn('Error reading session data:', err);
     }
   }, []);
 
@@ -348,7 +388,13 @@ export default function BoardroomPage() {
 
   // 4. Start / Connect Live Interview Board
   const startInterview = async () => {
+    // Synchronously unlock Web Audio on user tap BEFORE any async fetch()
+    unlockUiAudio();
+    const unlockedAudioCtx = createUnlockedAudioContext();
+    let audioCtxOwnedByController = false;
+
     stopMicTest();
+    setMobileMoreOpen(false);
     setErrorMessage(null);
     setStatus('connecting');
     setTranscript([]);
@@ -359,8 +405,8 @@ export default function BoardroomPage() {
     setIsPttActive(false);
 
     if (typeof window !== 'undefined') {
-      sessionStorage.removeItem('ibps_evaluation_report');
-      sessionStorage.removeItem('ibps_transcript');
+      removeActiveSessionItem('ibps_evaluation_report');
+      removeActiveSessionItem('ibps_transcript');
     }
 
     try {
@@ -428,6 +474,7 @@ export default function BoardroomPage() {
         voices: discoveredVoices,
         micInputMode,
         micDeviceId: selectedMicId || undefined,
+        audioContext: unlockedAudioCtx ?? undefined,
         profile,
         dossier,
         initialSeat: (profile.drillSeat || 1) as PanelSeatId,
@@ -537,6 +584,9 @@ export default function BoardroomPage() {
             transcriptRef.current = copy;
             setTranscript(copy);
             setLivePartial(partial || null);
+            if (copy.length > 0) {
+              setActiveSessionItem('ibps_transcript', JSON.stringify(copy));
+            }
           },
           onInterviewComplete: () => {
             void endInterview();
@@ -548,6 +598,7 @@ export default function BoardroomPage() {
         },
       });
 
+      audioCtxOwnedByController = true;
       controllerRef.current = ctrl;
       setController(ctrl);
       await ctrl.start();
@@ -556,7 +607,21 @@ export default function BoardroomPage() {
       console.error('Failed to start interview:', error);
       setStatus('error');
       setErrorMessage(error.message);
+    } finally {
+      if (!audioCtxOwnedByController && unlockedAudioCtx && unlockedAudioCtx.state !== 'closed') {
+        void unlockedAudioCtx.close().catch(() => {});
+      }
     }
+  };
+
+  const handleReconnect = async () => {
+    if (!controllerRef.current) {
+      await startInterview();
+      return;
+    }
+    setErrorMessage(null);
+    setErrorCode(null);
+    await controllerRef.current.reconnectCurrentSeat();
   };
 
   // 5. Mic Toggle
@@ -600,10 +665,10 @@ export default function BoardroomPage() {
     }
 
     if (typeof window !== 'undefined') {
-      sessionStorage.removeItem('ibps_evaluation_report');
-      sessionStorage.setItem('ibps_transcript', JSON.stringify(finalTranscript));
-      sessionStorage.setItem('ibps_webcam_snapshots', JSON.stringify(webcamSnapshotsRef.current));
-      sessionStorage.setItem('ibps_candidate_profile', JSON.stringify(profileRef.current));
+      removeActiveSessionItem('ibps_evaluation_report');
+      setActiveSessionItem('ibps_transcript', JSON.stringify(finalTranscript));
+      setActiveSessionItem('ibps_webcam_snapshots', JSON.stringify(webcamSnapshotsRef.current));
+      setActiveSessionItem('ibps_candidate_profile', JSON.stringify(profileRef.current));
     }
 
     router.push('/report');
@@ -871,26 +936,47 @@ export default function BoardroomPage() {
   })();
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#FAFAFA] text-[#18181B] select-none">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-[#FAFAFA] text-[#18181B] select-none">
       {/* Top Minimal Header */}
-      <header className="h-12 px-5 flex items-center justify-between border-b border-[#E4E4E7] bg-white shrink-0 z-30">
+      <header className="min-h-12 pt-safe px-3 sm:px-5 flex items-center justify-between gap-2 border-b border-[#E4E4E7] bg-white shrink-0 z-30">
         {/* Left: Brand & Room title + Status Indicator */}
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="grid grid-cols-2 gap-0.5 shrink-0" aria-hidden="true">
-              <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48]" />
-              <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
-            </span>
-            <span className="font-display font-bold text-base tracking-tight text-[#18181B]">
-              Merit
-            </span>
-            <span className="text-[#D4D4D8] text-xs">/</span>
-            <span className="text-xs text-[#18181B] font-medium">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+            {!isCallLive && status !== 'connecting' ? (
+              <Link
+                href="/"
+                className="flex items-center gap-1.5 sm:gap-2 hover:opacity-80 transition-opacity shrink-0"
+                aria-label="Back to Home"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 text-[#71717A] lg:hidden" strokeWidth={1.75} />
+                <span className="grid grid-cols-2 gap-0.5 shrink-0" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+                </span>
+                <span className="font-display font-bold text-base tracking-tight text-[#18181B]">
+                  Merit
+                </span>
+              </Link>
+            ) : (
+              <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                <span className="grid grid-cols-2 gap-0.5 shrink-0" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#E11D48]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#D97706]" />
+                </span>
+                <span className="font-display font-bold text-base tracking-tight text-[#18181B]">
+                  Merit
+                </span>
+              </div>
+            )}
+            <span className="text-[#D4D4D8] text-xs shrink-0">/</span>
+            <span className="text-xs text-[#18181B] font-medium max-w-[96px] sm:max-w-[180px] truncate">
               {profile.name}
             </span>
-            <span className="hidden sm:inline text-xs text-[#71717A] font-normal">
+            <span className="hidden sm:inline text-xs text-[#71717A] font-normal shrink-0">
               · {profile.targetExam}
             </span>
           </div>
@@ -898,7 +984,7 @@ export default function BoardroomPage() {
           <div className="h-3 w-px bg-[#E4E4E7] mx-1 hidden sm:block" />
 
           {/* Status Indicator */}
-          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]">
+          <div className="flex items-center gap-1.5 px-2 sm:px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B] shrink-0">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 isCallLive
@@ -925,7 +1011,7 @@ export default function BoardroomPage() {
         </div>
 
         {/* Right: Layout, Captions, Sound, Seat & Session Timer */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {profile.boardTemperament === 'stress' && (
             <div className="hidden lg:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFF7ED] border border-[#FED7AA] text-[11px] font-semibold text-[#C2410C]">
               <Flame className="w-3 h-3" strokeWidth={1.75} />
@@ -983,7 +1069,7 @@ export default function BoardroomPage() {
             type="button"
             aria-pressed={showCaptions}
             onClick={() => setShowCaptions((prev) => !prev)}
-            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+            className={`hidden sm:inline-flex p-2 sm:p-1.5 rounded-lg border transition-colors cursor-pointer ${
               showCaptions
                 ? 'bg-[#18181B] border-[#18181B] text-white'
                 : 'bg-[#FAFAFA] border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5]'
@@ -998,7 +1084,7 @@ export default function BoardroomPage() {
           <button
             type="button"
             onClick={handleToggleSound}
-            className="p-1.5 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
+            className="p-2 sm:p-1.5 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
             title={isSoundMuted ? 'Unmute room chimes' : 'Mute room chimes'}
             aria-label={isSoundMuted ? 'Unmute room chimes' : 'Mute room chimes'}
           >
@@ -1010,11 +1096,13 @@ export default function BoardroomPage() {
           </button>
 
           {/* Monospace Session Timer */}
-          <div className="font-mono text-xs px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-[#18181B] font-medium tracking-wider tabular-nums">
+          <div className="font-mono text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-[#18181B] font-medium tracking-wider tabular-nums">
             {formatTime(sessionSeconds)}
           </div>
         </div>
       </header>
+
+      {status === 'idle' && <InAppBrowserBanner context="general" />}
 
       {/* Calm Non-Blocking Reconnection / Device Recovery Banner */}
       {reconnectingMessage && (
@@ -1064,31 +1152,145 @@ export default function BoardroomPage() {
         <main className="flex-1 relative p-3 md:p-5 flex flex-col overflow-hidden">
           {/* Smooth Baton Handoff Toast Banner */}
           {handoffBanner && (
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-white/95 border border-[#E4E4E7] shadow-lg flex items-center gap-2.5 text-xs text-[#18181B] backdrop-blur-md animate-fade-in">
-              <span className="w-2 h-2 rounded-full bg-[#4F46E5] animate-pulse" />
-              <span>
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-white/95 border border-[#E4E4E7] shadow-lg flex items-center gap-2.5 text-xs text-[#18181B] sm:backdrop-blur-md animate-fade-in max-w-[calc(100%-24px)]">
+              <span className="w-2 h-2 rounded-full bg-[#4F46E5] animate-pulse shrink-0" />
+              <span className="truncate">
                 Floor passed to <strong className="font-semibold">{handoffBanner.toName}</strong>{' '}
-                <span className="text-[#52525B]">({handoffBanner.toTitle})</span>
+                <span className="hidden sm:inline text-[#52525B]">({handoffBanner.toTitle})</span>
               </span>
             </div>
           )}
 
           {/* Done Speaking Feedback Toast */}
           {doneSpeakingFlash && (
-            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs text-[#065F46] font-medium backdrop-blur-md animate-fade-in">
-              <span className="w-2 h-2 rounded-full bg-[#0D9488] animate-ping" />
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] shadow-lg flex items-center gap-2 text-xs text-[#065F46] font-medium sm:backdrop-blur-md animate-fade-in whitespace-nowrap">
+              <span className="w-2 h-2 rounded-full bg-[#0D9488] animate-ping shrink-0" />
               <span>Response logged · Panelist is replying...</span>
             </div>
           )}
 
           {/* Repeat Question Feedback Toast */}
           {repeatFlash && (
-            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] shadow-lg flex items-center gap-2 text-xs text-[#4F46E5] font-medium backdrop-blur-md animate-fade-in">
-              <RotateCcw className="w-3.5 h-3.5 animate-spin" strokeWidth={2} />
-              <span>Asking {activePanelist.shortName} to repeat the question...</span>
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] shadow-lg flex items-center gap-2 text-xs text-[#4F46E5] font-medium sm:backdrop-blur-md animate-fade-in whitespace-nowrap">
+              <RotateCcw className="w-3.5 h-3.5 animate-spin shrink-0" strokeWidth={2} />
+              <span>Asking {activePanelist.shortName} to repeat...</span>
             </div>
           )}
 
+          {/* Mobile-First Stage (< lg): 4-Seat Tappable Strip + Full-Bleed Spotlight + Optional PiP */}
+          <div className="flex-1 flex flex-col gap-2 min-h-0 overflow-hidden lg:hidden">
+            {/* Compact 4-Seat Panelist Strip */}
+            <div className="grid grid-cols-4 gap-1.5 shrink-0" role="tablist" aria-label="Panel seats">
+              {PANELISTS.map((p) => {
+                const isActive = p.seat === activeSeat;
+                const dimmedInDrill = isDrillMode && !isActive;
+                const canTapToPass = isCallLive && !isDrillMode && !isActive;
+                return (
+                  <button
+                    key={p.seat}
+                    type="button"
+                    aria-current={isActive ? 'true' : undefined}
+                    onClick={() => {
+                      if (canTapToPass) {
+                        handlePassMic(p.seat);
+                      }
+                    }}
+                    className={`min-h-[48px] rounded-xl border px-1.5 py-1.5 flex items-center gap-1.5 text-left transition-all ${
+                      canTapToPass ? 'cursor-pointer active:scale-[0.98]' : 'cursor-default'
+                    } ${dimmedInDrill ? 'opacity-40' : ''}`}
+                    style={{
+                      backgroundColor: isActive ? p.tileBg : '#FFFFFF',
+                      borderColor: isActive ? p.accentColor : '#E4E4E7',
+                      boxShadow: isActive ? `0 0 0 1px ${p.accentColor}33` : undefined,
+                    }}
+                    title={
+                      canTapToPass
+                        ? `Tap to pass mic to ${p.name}`
+                        : `${p.name} · ${p.shortRole}`
+                    }
+                  >
+                    <div
+                      className="w-7 h-7 rounded-lg overflow-hidden shrink-0 border"
+                      style={{
+                        backgroundColor: p.tileBg,
+                        borderColor: isActive ? p.accentColor : p.tileBorder,
+                      }}
+                    >
+                      <Image
+                        src={p.avatarSrc}
+                        alt={p.name}
+                        width={32}
+                        height={32}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 leading-tight">
+                      <div className="text-[10px] font-semibold text-[#18181B] truncate">
+                        {p.shortRole}
+                      </div>
+                      {isActive ? (
+                        <div
+                          className="text-[9px] font-mono font-semibold truncate"
+                          style={{ color: p.accentColor }}
+                        >
+                          {panelistSpeaking ? 'Speaking' : 'Active'}
+                        </div>
+                      ) : isDrillMode ? (
+                        <div className="text-[9px] font-mono text-[#A1A1AA]">Off</div>
+                      ) : (
+                        <div className="text-[9px] font-mono text-[#71717A]">
+                          {questionsAskedBySeat[p.seat] || 0}/{questionQuota}Q
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Full-Bleed Active Panelist Stage + Optional PiP */}
+            <div className="relative flex-1 min-h-0 flex flex-col">
+              <PanelistCard
+                panelist={activePanelist}
+                isActive={true}
+                isSpeaking={panelistSpeaking}
+                getFrequencyBins={getPanelistFrequencyBins}
+                canPassMic={isCallLive && !isDrillMode}
+                variant="spotlight"
+                status={status}
+                questionsAsked={questionsAskedBySeat[activeSeat] || 0}
+                questionQuota={questionQuota}
+                micInputMode={micInputMode}
+                isPttActive={isPttActive}
+                thinkingPauseSeconds={thinkingPauseSeconds}
+                answerSeconds={answerSeconds}
+                isTouchDevice={isTouchDevice}
+                onPassMic={() => {
+                  const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
+                  handlePassMic(next);
+                }}
+              />
+
+              {!isDesktopViewport && isCameraOn && (
+                <div className="absolute top-2.5 left-2.5 w-24 aspect-[3/4] z-20 shadow-md rounded-2xl">
+                  <WebcamMirror
+                    compact
+                    candidateName={profile.name}
+                    isInterviewActive={isCallLive}
+                    isMicMuted={isMicMuted}
+                    getCandidateAudioLevel={getCandidateAudioLevel}
+                    isCameraOn={isCameraOn}
+                    onToggleCamera={() => setIsCameraOn((prev) => !prev)}
+                    onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
+                    className="w-full h-full"
+                  />
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Desktop Stage (lg+): Preserved Spotlight & Grid Views */}
+          <div className="hidden lg:flex flex-1 min-h-0 overflow-hidden">
           {layoutMode === 'spotlight' ? (
             /* Mode A: Spotlight View (Default) */
             <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 md:gap-4 h-full min-h-0 overflow-hidden">
@@ -1108,6 +1310,7 @@ export default function BoardroomPage() {
                   isPttActive={isPttActive}
                   thinkingPauseSeconds={thinkingPauseSeconds}
                   answerSeconds={answerSeconds}
+                  isTouchDevice={isTouchDevice}
                   onPassMic={() => {
                     const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
                     handlePassMic(next);
@@ -1146,6 +1349,7 @@ export default function BoardroomPage() {
                         filmstripContextState={contextState}
                         questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
                         questionQuota={questionQuota}
+                        isTouchDevice={isTouchDevice}
                         onPassMic={() => handlePassMic(panelist.seat)}
                       />
                     </div>
@@ -1153,18 +1357,20 @@ export default function BoardroomPage() {
                 })}
 
                 {/* Docked Candidate Self-View at bottom of Filmstrip */}
-                <div className="h-40 md:h-44 w-full shrink-0 mt-auto">
-                  <WebcamMirror
-                    candidateName={profile.name}
-                    isInterviewActive={isCallLive}
-                    isMicMuted={isMicMuted}
-                    getCandidateAudioLevel={getCandidateAudioLevel}
-                    isCameraOn={isCameraOn}
-                    onToggleCamera={() => setIsCameraOn((prev) => !prev)}
-                    onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
-                    className="w-full h-full"
-                  />
-                </div>
+                {isDesktopViewport && (
+                  <div className="h-40 md:h-44 w-full shrink-0 mt-auto">
+                    <WebcamMirror
+                      candidateName={profile.name}
+                      isInterviewActive={isCallLive}
+                      isMicMuted={isMicMuted}
+                      getCandidateAudioLevel={getCandidateAudioLevel}
+                      isCameraOn={isCameraOn}
+                      onToggleCamera={() => setIsCameraOn((prev) => !prev)}
+                      onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
+                      className="w-full h-full"
+                    />
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -1187,6 +1393,7 @@ export default function BoardroomPage() {
                         status={status}
                         questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
                         questionQuota={questionQuota}
+                        isTouchDevice={isTouchDevice}
                         onPassMic={() => {
                           if (isActive) {
                             const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
@@ -1204,18 +1411,20 @@ export default function BoardroomPage() {
               {/* Right Sidebar in Grid View: Docked Candidate Self-View + Board Status */}
               <div className="lg:col-span-4 xl:col-span-3 flex flex-col gap-3 h-full min-h-0 overflow-y-auto pr-0.5">
                 {/* Docked Candidate Self-View */}
-                <div className="h-44 md:h-48 w-full shrink-0">
-                  <WebcamMirror
-                    candidateName={profile.name}
-                    isInterviewActive={isCallLive}
-                    isMicMuted={isMicMuted}
-                    getCandidateAudioLevel={getCandidateAudioLevel}
-                    isCameraOn={isCameraOn}
-                    onToggleCamera={() => setIsCameraOn((prev) => !prev)}
-                    onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
-                    className="w-full h-full"
-                  />
-                </div>
+                {isDesktopViewport && (
+                  <div className="h-44 md:h-48 w-full shrink-0">
+                    <WebcamMirror
+                      candidateName={profile.name}
+                      isInterviewActive={isCallLive}
+                      isMicMuted={isMicMuted}
+                      getCandidateAudioLevel={getCandidateAudioLevel}
+                      isCameraOn={isCameraOn}
+                      onToggleCamera={() => setIsCameraOn((prev) => !prev)}
+                      onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
+                      className="w-full h-full"
+                    />
+                  </div>
+                )}
 
                 {/* Board Progression Card */}
                 <div className="flex-1 bg-white border border-[#E4E4E7] rounded-2xl p-4 flex flex-col justify-between overflow-y-auto min-h-[160px] shadow-2xs">
@@ -1289,11 +1498,12 @@ export default function BoardroomPage() {
               </div>
             </div>
           )}
+          </div>
 
           {/* Pre-Entry Greenroom Strip (Mic + Speaker Check, Device Selector & Tip) */}
           {status === 'idle' && (
-            <div className="mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <div className="mt-2 lg:mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs shadow-2xs">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <button
                   type="button"
                   onClick={toggleMicTest}
@@ -1317,14 +1527,14 @@ export default function BoardroomPage() {
                   <span>Test speaker</span>
                 </button>
 
-                {micDevices.length > 0 && (
+                {micDevices.length > 1 && (
                   <select
                     aria-label="Select microphone"
                     value={selectedMicId}
                     onChange={(e) => {
                       void handleSelectMicDevice(e.target.value);
                     }}
-                    className="max-w-[180px] px-2.5 py-1.5 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] text-[11px] font-medium text-[#18181B] focus:outline-none focus:border-[#4F46E5] cursor-pointer truncate"
+                    className="max-w-[180px] px-2.5 py-1.5 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] text-base sm:text-[11px] font-medium text-[#18181B] focus:outline-none focus:border-[#4F46E5] cursor-pointer truncate"
                     title="Choose microphone input device"
                   >
                     <option value="">Default microphone</option>
@@ -1359,16 +1569,18 @@ export default function BoardroomPage() {
                 )}
               </div>
 
-              <p className="text-[11px] text-[#52525B] truncate max-w-xl">
+              <p className="text-[11px] text-[#52525B] line-clamp-2 sm:truncate max-w-xl">
                 <span className="text-[#4F46E5] font-semibold mr-1.5">Board tip:</span>
-                {GREENROOM_TIPS[tipIndex]}
+                {tipIndex === 2 && isTouchDevice
+                  ? 'Keep your posture upright and speak clearly toward your phone mic; tap Done Speaking (or use PTT in noisy rooms) when finished.'
+                  : GREENROOM_TIPS[tipIndex]}
               </p>
             </div>
           )}
 
           {/* Pinned Current Question Strip + Live Candidate Speech Preview */}
           {isCallLive && showCaptions && (pinnedQuestion || livePartial) && (
-            <div className="mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white/95 backdrop-blur-md px-4 py-3 shadow-xs transition-all">
+            <div className="mt-2 lg:mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white/95 sm:backdrop-blur-md px-3 sm:px-4 py-2.5 sm:py-3 shadow-xs transition-all">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                 <div className="flex items-center gap-2 min-w-0">
                   <span
@@ -1378,7 +1590,7 @@ export default function BoardroomPage() {
                   <span className="text-[11px] font-semibold text-[#18181B] truncate">
                     {pinnedQuestion?.speakerName || activePanelist.name}
                   </span>
-                  <span className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[#52525B] border border-[#E4E4E7]">
+                  <span className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[#52525B] border border-[#E4E4E7] shrink-0">
                     {pinnedQuestion?.isLive ? 'Speaking live' : 'Current Question'}
                   </span>
                 </div>
@@ -1417,7 +1629,7 @@ export default function BoardroomPage() {
               </div>
 
               {pinnedQuestion && (
-                <p className="text-xs sm:text-[13px] text-[#18181B] leading-relaxed max-h-20 overflow-y-auto select-text">
+                <p className="text-[13px] text-[#18181B] leading-snug max-h-24 overflow-y-auto select-text">
                   {pinnedQuestion.text}
                 </p>
               )}
@@ -1439,45 +1651,56 @@ export default function BoardroomPage() {
           )}
         </main>
 
-        {/* Right-Hand Slide-Over Side Panel (Drawer) */}
+        {/* Right-Hand Slide-Over Side Panel (Bottom Sheet on Mobile < lg, Side Panel on Desktop lg+) */}
         {activeDrawer && (
-          <aside className="w-80 md:w-96 border-l border-[#E4E4E7] bg-white flex flex-col h-full shrink-0 z-30 transition-all shadow-lg">
-            {/* Drawer Header & Tabs */}
-            <div className="h-14 px-4 border-b border-[#E4E4E7] flex items-center justify-between shrink-0 bg-white">
-              <div className="flex items-center gap-1 bg-[#F4F4F5] p-0.5 rounded-xl border border-[#E4E4E7]">
+          <div
+            onClick={() => setActiveDrawer(null)}
+            className="fixed inset-0 z-50 bg-[#18181B]/45 flex flex-col justify-end lg:static lg:inset-auto lg:z-30 lg:bg-transparent lg:block"
+          >
+            <aside
+              onClick={(e) => e.stopPropagation()}
+              className="w-full h-[85dvh] rounded-t-2xl pb-safe lg:pb-0 lg:rounded-none lg:h-full lg:w-80 xl:w-96 border-t lg:border-t-0 lg:border-l border-[#E4E4E7] bg-white flex flex-col shrink-0 shadow-2xl lg:shadow-lg overflow-hidden"
+            >
+              {/* Mobile Bottom-Sheet Drag Handle */}
+              <div className="w-10 h-1 rounded-full bg-[#D4D4D8] mx-auto mt-2 mb-0.5 lg:hidden shrink-0" />
+
+              {/* Drawer Header & Tabs */}
+              <div className="h-14 px-4 border-b border-[#E4E4E7] flex items-center justify-between shrink-0 bg-white">
+                <div className="flex items-center gap-1 bg-[#F4F4F5] p-0.5 rounded-xl border border-[#E4E4E7]">
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('chat')}
+                    className={`px-3 py-1.5 lg:py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      activeDrawer === 'chat'
+                        ? 'bg-white text-[#18181B] shadow-2xs'
+                        : 'text-[#71717A] hover:text-[#18181B]'
+                    }`}
+                  >
+                    Transcript &amp; Chat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('dossier')}
+                    className={`px-3 py-1.5 lg:py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                      activeDrawer === 'dossier'
+                        ? 'bg-white text-[#18181B] shadow-2xs'
+                        : 'text-[#71717A] hover:text-[#18181B]'
+                    }`}
+                  >
+                    Board Dossier
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => setActiveDrawer('chat')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    activeDrawer === 'chat'
-                      ? 'bg-white text-[#18181B] shadow-2xs'
-                      : 'text-[#71717A] hover:text-[#18181B]'
-                  }`}
+                  onClick={() => setActiveDrawer(null)}
+                  aria-label="Close drawer"
+                  className="min-w-10 min-h-10 flex items-center justify-center rounded-xl hover:bg-[#F4F4F5] text-[#71717A] hover:text-[#18181B] transition cursor-pointer"
+                  title="Close drawer"
                 >
-                  Transcript &amp; Chat
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveDrawer('dossier')}
-                  className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    activeDrawer === 'dossier'
-                      ? 'bg-white text-[#18181B] shadow-2xs'
-                      : 'text-[#71717A] hover:text-[#18181B]'
-                  }`}
-                >
-                  Board Dossier
+                  <X className="w-4 h-4" strokeWidth={1.75} />
                 </button>
               </div>
-
-              <button
-                type="button"
-                onClick={() => setActiveDrawer(null)}
-                className="p-1.5 rounded-lg hover:bg-[#F4F4F5] text-[#71717A] hover:text-[#18181B] transition cursor-pointer"
-                title="Close drawer"
-              >
-                <X className="w-4 h-4" strokeWidth={1.75} />
-              </button>
-            </div>
 
             {/* Tab 1: Transcript & Text Input */}
             {activeDrawer === 'chat' && (
@@ -1552,7 +1775,7 @@ export default function BoardroomPage() {
                       onChange={(e) => setTypedAnswer(e.target.value)}
                       placeholder="Type response (mic fallback)..."
                       disabled={!isCallLive}
-                      className="flex-1 px-3 py-2 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:border-[#4F46E5] transition disabled:opacity-40"
+                      className="flex-1 px-3 py-2 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] text-base sm:text-xs text-[#18181B] placeholder-[#A1A1AA] focus:outline-none focus:border-[#4F46E5] transition disabled:opacity-40"
                     />
                     <button
                       type="submit"
@@ -1781,6 +2004,7 @@ export default function BoardroomPage() {
               </div>
             )}
           </aside>
+          </div>
         )}
       </div>
 
@@ -1789,8 +2013,326 @@ export default function BoardroomPage() {
         {liveAnnouncement}
       </div>
 
-      {/* Bottom Control Bar (Calm Single-Row Executive Dock) */}
-      <footer className="min-h-20 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E4E7] bg-white shrink-0 z-30">
+      {/* Mobile Bottom Control Bar (< lg) */}
+      <footer className="flex lg:hidden px-3 pt-2 pb-safe items-center gap-2 border-t border-[#E4E4E7] bg-white shrink-0 z-30">
+        {!isCallLive && status !== 'connecting' ? (
+          status === 'error' && controller ? (
+            <>
+              <button
+                type="button"
+                onClick={handleReconnect}
+                className="flex-1 h-12 rounded-full bg-[#4F46E5] hover:bg-[#4338CA] text-white text-sm font-semibold transition flex items-center justify-center gap-2 shadow-xs cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+                <span>Reconnect Session</span>
+              </button>
+              <button
+                type="button"
+                onClick={endInterview}
+                aria-label="End Call"
+                className="h-12 px-4 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <PhoneOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                <span>End</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={startInterview}
+                className="flex-1 h-12 rounded-full bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-semibold transition flex items-center justify-center gap-2 shadow-[0_2px_0_#000] active:translate-y-0.5 cursor-pointer"
+              >
+                <Play className="w-4 h-4 fill-current text-white" strokeWidth={1.75} aria-hidden="true" />
+                <span>Knock &amp; Enter Boardroom</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer((prev) => (prev === 'dossier' ? null : 'dossier'))}
+                aria-label="Board Dossier"
+                className={`h-12 w-12 shrink-0 rounded-full border transition flex items-center justify-center cursor-pointer ${
+                  activeDrawer === 'dossier'
+                    ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4F46E5]'
+                    : 'bg-white border-[#E4E4E7] text-[#18181B]'
+                }`}
+              >
+                <FileText className="w-4 h-4" strokeWidth={1.75} />
+              </button>
+            </>
+          )
+        ) : (
+          <>
+            {/* Mic Mute / Unmute */}
+            <button
+              type="button"
+              aria-pressed={isMicMuted}
+              aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
+              onClick={toggleMic}
+              className={`h-12 w-12 shrink-0 rounded-full border transition flex items-center justify-center cursor-pointer ${
+                isMicMuted
+                  ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#E11D48]'
+                  : 'bg-white border-[#E4E4E7] text-[#18181B]'
+              }`}
+            >
+              {isMicMuted ? (
+                <MicOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Mic className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
+
+            {/* Hero Center Action */}
+            {status === 'connecting' && !isCallLive ? (
+              <div className="flex-1 min-w-0 h-12 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[#52525B] text-xs font-semibold flex items-center justify-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#D97706] animate-pulse" />
+                <span>Connecting...</span>
+              </div>
+            ) : panelistSpeaking ? (
+              <button
+                type="button"
+                aria-label="Interrupt speaker"
+                onClick={handleBargeIn}
+                className="flex-1 min-w-0 h-12 px-4 rounded-full border border-[#FECDD3] bg-[#FFF1F2] text-[#9F1239] transition flex items-center justify-center gap-2 cursor-pointer text-xs font-semibold"
+              >
+                <Hand className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                <span>Interrupt</span>
+              </button>
+            ) : micInputMode === 'ptt' && status === 'listening' ? (
+              <button
+                type="button"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  handlePttDown();
+                }}
+                onPointerUp={handlePttUp}
+                onPointerCancel={handlePttUp}
+                className={`flex-1 min-w-0 h-12 px-4 rounded-full border transition flex items-center justify-center gap-2 cursor-pointer text-xs font-semibold touch-none no-touch-callout ${
+                  isPttActive
+                    ? 'bg-[#0D9488] border-[#0D9488] text-white'
+                    : 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4F46E5]'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isPttActive ? 'bg-white animate-ping' : 'bg-[#4F46E5]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {isPttActive ? 'Release to Send' : 'Hold to Speak'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleDoneSpeaking}
+                className="flex-1 min-w-0 h-12 px-4 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] text-[#4F46E5] transition flex items-center justify-center gap-2 cursor-pointer text-xs font-semibold"
+              >
+                <Check className="w-4 h-4 text-[#4F46E5] shrink-0" strokeWidth={2.25} aria-hidden="true" />
+                <span className="truncate">
+                  {status === 'speaking' ? 'Continue Panelist' : 'Done Speaking'}
+                </span>
+              </button>
+            )}
+
+            {/* More Controls Sheet Button */}
+            <button
+              type="button"
+              onClick={() => setMobileMoreOpen(true)}
+              aria-label="More interview controls"
+              className="relative h-12 w-12 shrink-0 rounded-full border border-[#E4E4E7] bg-white text-[#18181B] transition flex items-center justify-center cursor-pointer"
+            >
+              <MoreHorizontal className="w-4 h-4" strokeWidth={1.75} />
+              {(thinkingPauseSeconds > 0 || transcript.length > 0) && (
+                <span className="absolute top-2.5 right-2.5 w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
+              )}
+            </button>
+
+            {/* End Call */}
+            <button
+              type="button"
+              aria-label="End Call"
+              onClick={endInterview}
+              className="h-12 w-12 shrink-0 rounded-full bg-[#E11D48] hover:bg-[#BE123C] text-white flex items-center justify-center shadow-sm transition cursor-pointer"
+            >
+              <PhoneOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </>
+        )}
+      </footer>
+
+      {/* Mobile "More" Controls Bottom Sheet (< lg) */}
+      {mobileMoreOpen && (
+        <div
+          onClick={() => setMobileMoreOpen(false)}
+          className="fixed inset-0 z-50 bg-[#18181B]/45 flex items-end lg:hidden"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full rounded-t-2xl bg-white border-t border-[#E4E4E7] px-4 pt-3 pb-safe space-y-4 shadow-2xl animate-fade-in"
+          >
+            <div className="w-10 h-1 rounded-full bg-[#D4D4D8] mx-auto" />
+
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-display font-bold text-[#18181B]">
+                Room Controls
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                aria-label="Close room controls"
+                className="min-w-10 min-h-10 flex items-center justify-center rounded-xl text-[#71717A] hover:bg-[#F4F4F5]"
+              >
+                <X className="w-4 h-4" strokeWidth={1.75} />
+              </button>
+            </div>
+
+            {/* Auto VAD vs Push-to-Talk Switcher */}
+            <div className="space-y-1.5">
+              <span className="text-[11px] font-semibold text-[#52525B] block">
+                Voice Mode
+              </span>
+              <div
+                role="group"
+                aria-label="Microphone mode"
+                className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F4F4F5] border border-[#E4E4E7]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={micInputMode === 'auto'}
+                  onClick={() => handleChangeMicMode('auto')}
+                  className={`h-11 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                    micInputMode === 'auto'
+                      ? 'bg-white text-[#18181B] shadow-2xs'
+                      : 'text-[#71717A]'
+                  }`}
+                >
+                  Auto Voice
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={micInputMode === 'ptt'}
+                  onClick={() => handleChangeMicMode('ptt')}
+                  className={`h-11 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+                    micInputMode === 'ptt'
+                      ? 'bg-[#EEF2FF] text-[#4F46E5] shadow-2xs'
+                      : 'text-[#71717A]'
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Push-to-Talk</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 2-Column Action Grid */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={!isCallLive || status !== 'listening' || panelistSpeaking}
+                onClick={() => {
+                  handleToggleThinkingPause();
+                  setMobileMoreOpen(false);
+                }}
+                className={`h-12 px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer disabled:opacity-40 ${
+                  thinkingPauseSeconds > 0
+                    ? 'bg-[#FEFCE8] border-[#FDE68A] text-[#92400E]'
+                    : 'bg-white border-[#E4E4E7] text-[#18181B]'
+                }`}
+              >
+                <PauseCircle className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span>{thinkingPauseSeconds > 0 ? `Resume (${thinkingPauseSeconds}s)` : 'Need 10s'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!isCallLive || panelistSpeaking || !pinnedQuestion}
+                onClick={() => {
+                  handleRepeatQuestion();
+                  setMobileMoreOpen(false);
+                }}
+                className="h-12 px-3 rounded-xl border border-[#E4E4E7] bg-white text-[#18181B] text-xs font-semibold flex items-center gap-2 transition cursor-pointer disabled:opacity-40"
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span>Repeat Question</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsCameraOn((prev) => !prev)}
+                className={`h-12 px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  isCameraOn
+                    ? 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4F46E5]'
+                    : 'bg-white border-[#E4E4E7] text-[#18181B]'
+                }`}
+              >
+                {isCameraOn ? (
+                  <Video className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                ) : (
+                  <VideoOff className="w-4 h-4 shrink-0 text-[#E11D48]" strokeWidth={1.75} />
+                )}
+                <span>{isCameraOn ? 'Camera: On' : 'Camera: Off'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCaptions((prev) => !prev)}
+                className={`h-12 px-3 rounded-xl border text-xs font-semibold flex items-center gap-2 transition cursor-pointer ${
+                  showCaptions
+                    ? 'bg-[#18181B] border-[#18181B] text-white'
+                    : 'bg-white border-[#E4E4E7] text-[#18181B]'
+                }`}
+              >
+                <Subtitles className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span>{showCaptions ? 'Captions: On' : 'Captions: Off'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setActiveDrawer('chat');
+                }}
+                className="h-12 px-3 rounded-xl border border-[#E4E4E7] bg-white text-[#18181B] text-xs font-semibold flex items-center justify-between transition cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <MessageSquare className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                  <span>Transcript &amp; Type</span>
+                </span>
+                {transcript.length > 0 && (
+                  <span className="font-mono text-[10px] bg-[#F4F4F5] px-1.5 py-0.5 rounded-full border border-[#E4E4E7]">
+                    {transcript.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setActiveDrawer('dossier');
+                }}
+                className="h-12 px-3 rounded-xl border border-[#E4E4E7] bg-white text-[#18181B] text-xs font-semibold flex items-center gap-2 transition cursor-pointer"
+              >
+                <FileText className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                <span>Board Dossier</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setMobileMoreOpen(false)}
+              className="w-full h-11 rounded-xl bg-[#F4F4F5] text-[#18181B] text-xs font-semibold cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop Bottom Control Bar (Calm Single-Row Executive Dock) */}
+      <footer className="hidden lg:flex min-h-20 px-4 lg:px-6 py-2 flex-wrap items-center justify-between gap-2 border-t border-[#E4E4E7] bg-white shrink-0 z-30">
         {/* Left: Board Label & Mic Input Mode Switcher */}
         <div className="flex items-center gap-2.5">
           <div className="hidden xl:flex items-center gap-2 text-xs">
@@ -1842,14 +2384,35 @@ export default function BoardroomPage() {
           className="flex flex-wrap items-center justify-center gap-2 mx-auto lg:mx-0"
         >
           {!isCallLive && status !== 'connecting' ? (
-            <button
-              type="button"
-              onClick={startInterview}
-              className="bg-[#18181B] hover:bg-[#27272A] text-white px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-[0_2px_0_#000] active:translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5]"
-            >
-              <Play className="w-4 h-4 fill-current text-white" strokeWidth={1.75} aria-hidden="true" />
-              <span>Knock &amp; Enter Boardroom</span>
-            </button>
+            status === 'error' && controller ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleReconnect}
+                  className="bg-[#4F46E5] hover:bg-[#4338CA] text-white px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-xs cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5]"
+                >
+                  <RotateCcw className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+                  <span>Reconnect Session</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={endInterview}
+                  className="bg-[#E11D48] hover:bg-[#BE123C] text-white px-4 h-11 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm transition cursor-pointer"
+                >
+                  <PhoneOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                  <span>End Call</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={startInterview}
+                className="bg-[#18181B] hover:bg-[#27272A] text-white px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-[0_2px_0_#000] active:translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5]"
+              >
+                <Play className="w-4 h-4 fill-current text-white" strokeWidth={1.75} aria-hidden="true" />
+                <span>Knock &amp; Enter Boardroom</span>
+              </button>
+            )
           ) : (
             <>
               {/* Mic Mute / Unmute */}

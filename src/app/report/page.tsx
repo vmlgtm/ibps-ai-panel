@@ -21,6 +21,11 @@ import {
   recordCompletedRoundQuestions,
   saveAttemptToHistory,
 } from '@/lib/question-memory';
+import {
+  getActiveSessionItem,
+  removeActiveSessionItem,
+  setActiveSessionItem,
+} from '@/lib/session-storage';
 import { Loader2, AlertCircle, Camera, Check } from 'lucide-react';
 
 function buildTranscriptSignature(entries: TranscriptEntry[]): string {
@@ -191,10 +196,10 @@ export default function ReportPage() {
         const resolvedReport: EvaluationReport = data.report || data;
         setReport(resolvedReport);
 
-        // Cache report in sessionStorage bound to this exact transcript signature
+        // Cache report in mobile-safe storage bound to this exact transcript signature
         if (typeof window !== 'undefined') {
           const transcriptSignature = buildTranscriptSignature(interviewTranscript);
-          sessionStorage.setItem(
+          setActiveSessionItem(
             'ibps_evaluation_report',
             JSON.stringify({ transcriptSignature, report: resolvedReport })
           );
@@ -224,19 +229,19 @@ export default function ReportPage() {
       const history = getAttemptHistory();
       queueMicrotask(() => setAttemptHistory(history));
 
-      const storedProf = sessionStorage.getItem('ibps_candidate_profile');
+      const storedProf = getActiveSessionItem('ibps_candidate_profile');
       if (storedProf) {
         prof = JSON.parse(storedProf);
         queueMicrotask(() => setProfile(prof));
       }
 
-      const storedDossier = sessionStorage.getItem('ibps_dossier');
+      const storedDossier = getActiveSessionItem('ibps_dossier');
       if (storedDossier) {
         sessDossier = JSON.parse(storedDossier);
         queueMicrotask(() => setDossier(sessDossier));
       }
 
-      const storedTrans = sessionStorage.getItem('ibps_transcript');
+      const storedTrans = getActiveSessionItem('ibps_transcript');
       if (storedTrans) {
         const parsed = JSON.parse(storedTrans);
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -245,7 +250,7 @@ export default function ReportPage() {
         }
       }
 
-      const storedSnaps = sessionStorage.getItem('ibps_webcam_snapshots');
+      const storedSnaps = getActiveSessionItem('ibps_webcam_snapshots');
       if (storedSnaps) {
         snaps = JSON.parse(storedSnaps);
         queueMicrotask(() => setWebcamSnapshots(snaps));
@@ -261,7 +266,7 @@ export default function ReportPage() {
 
       // Only reuse cached report if its transcript signature matches this exact transcript
       const currentSignature = buildTranscriptSignature(trans);
-      const cachedReport = sessionStorage.getItem('ibps_evaluation_report');
+      const cachedReport = getActiveSessionItem('ibps_evaluation_report');
       if (cachedReport) {
         try {
           const parsedRaw = JSON.parse(cachedReport);
@@ -322,8 +327,8 @@ export default function ReportPage() {
   const handleRetrySameRound = () => {
     if (typeof window !== 'undefined') {
       // Keep ibps_dossier and ibps_candidate_profile intact for exact angle retry
-      sessionStorage.removeItem('ibps_evaluation_report');
-      sessionStorage.removeItem('ibps_transcript');
+      removeActiveSessionItem('ibps_evaluation_report');
+      removeActiveSessionItem('ibps_transcript');
     }
     router.push('/room');
   };
@@ -334,9 +339,9 @@ export default function ReportPage() {
       if (questions.length > 0) {
         recordCompletedRoundQuestions(questions);
       }
-      sessionStorage.removeItem('ibps_evaluation_report');
-      sessionStorage.removeItem('ibps_transcript');
-      sessionStorage.removeItem('ibps_dossier');
+      removeActiveSessionItem('ibps_evaluation_report');
+      removeActiveSessionItem('ibps_transcript');
+      removeActiveSessionItem('ibps_dossier');
     }
     router.push('/');
   };
@@ -348,9 +353,9 @@ export default function ReportPage() {
         recordCompletedRoundQuestions(questions);
       }
       sessionStorage.setItem('ibps_pending_drill_seat', String(seat));
-      sessionStorage.removeItem('ibps_evaluation_report');
-      sessionStorage.removeItem('ibps_transcript');
-      sessionStorage.removeItem('ibps_dossier');
+      removeActiveSessionItem('ibps_evaluation_report');
+      removeActiveSessionItem('ibps_transcript');
+      removeActiveSessionItem('ibps_dossier');
     }
     router.push('/');
   };

@@ -30,6 +30,7 @@ export interface PanelistCardProps {
   isPttActive?: boolean;
   thinkingPauseSeconds?: number;
   answerSeconds?: number;
+  isTouchDevice?: boolean;
   getFrequencyBins?: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
@@ -77,6 +78,7 @@ export function PanelistCard({
   isPttActive = false,
   thinkingPauseSeconds = 0,
   answerSeconds,
+  isTouchDevice = false,
   getFrequencyBins,
 }: PanelistCardProps) {
   const spectrumBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
@@ -215,7 +217,9 @@ export function PanelistCard({
   );
 
   // Determine Spotlight contextual status text
-  let statusText = 'Ready · Click Knock & Enter Boardroom below';
+  let statusText = isTouchDevice
+    ? 'Ready · Tap Knock & Enter below'
+    : 'Ready · Click Knock & Enter Boardroom below';
   let dotColor = 'bg-[#A1A1AA]';
   let dotPulse = false;
 
@@ -241,15 +245,21 @@ export function PanelistCard({
       dotColor = 'bg-[#D97706]';
       dotPulse = true;
     } else if (micInputMode === 'ptt' && isPttActive) {
-      statusText = 'Recording your answer — release Space to send';
+      statusText = isTouchDevice
+        ? 'Recording — release to send'
+        : 'Recording your answer — release Space to send';
       dotColor = 'bg-[#0D9488]';
       dotPulse = true;
     } else if (micInputMode === 'ptt') {
-      statusText = 'Your turn — hold Space or Hold to Speak';
+      statusText = isTouchDevice
+        ? 'Your turn — hold button to speak'
+        : 'Your turn — hold Space or Hold to Speak';
       dotColor = 'bg-[#4F46E5]';
       dotPulse = true;
     } else {
-      statusText = 'Your turn — speak freely, press Space when done';
+      statusText = isTouchDevice
+        ? 'Your turn — speak, tap Done when finished'
+        : 'Your turn — speak freely, press Space when done';
       dotColor = 'bg-[#4F46E5]';
       dotPulse = true;
     }
@@ -344,7 +354,7 @@ export function PanelistCard({
                 e.stopPropagation();
                 onPassMic?.();
               }}
-              className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity px-2.5 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+              className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity px-2.5 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
               title={`Pass mic to ${panelist.name}`}
             >
               <span>Pass Mic</span>
@@ -383,30 +393,31 @@ export function PanelistCard({
 
         {/* Top-Right: Pass Mic */}
         {canPassMic && (
-          <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
+          <div className="absolute top-2.5 right-2.5 sm:top-4 sm:right-4 flex items-center gap-1.5 sm:gap-2 z-20">
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 onPassMic?.();
               }}
-              className="opacity-90 group-hover:opacity-100 focus:opacity-100 transition-opacity px-3 py-1.5 rounded-xl bg-white/95 hover:bg-white text-xs font-semibold text-[#18181B] border border-[#E4E4E7] flex items-center gap-1.5 shadow-xs cursor-pointer backdrop-blur-sm"
+              className="opacity-95 group-hover:opacity-100 focus:opacity-100 transition-opacity px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/95 hover:bg-white text-xs font-semibold text-[#18181B] border border-[#E4E4E7] flex items-center gap-1 sm:gap-1.5 shadow-xs cursor-pointer sm:backdrop-blur-sm"
               title="Pass microphone to next member"
             >
-              <span>Next Member</span>
+              <span className="sm:hidden">Next</span>
+              <span className="hidden sm:inline">Next Member</span>
               <ArrowRight className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
             </button>
           </div>
         )}
 
-        {/* Center: Illustrated Portrait (w-32 h-32) + Concentric Voice Rings */}
-        <div className="relative flex flex-col items-center justify-center z-10 my-auto">
+        {/* Center: Illustrated Portrait + Concentric Voice Rings */}
+        <div className="relative flex flex-col items-center justify-center z-10 my-auto py-14 sm:py-16 px-3 w-full">
           <div className="relative flex items-center justify-center">
             {isSpeaking && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <span
                   ref={ringInnerRef}
-                  className="absolute w-36 h-36 rounded-3xl border-2 will-change-transform"
+                  className="absolute w-28 h-28 sm:w-36 sm:h-36 rounded-3xl border-2 will-change-transform"
                   style={{
                     borderColor: panelist.accentColor,
                     transform: `scale(${1 + Math.min(0.34, audioLevel * 0.45)})`,
@@ -415,7 +426,7 @@ export function PanelistCard({
                 />
                 <span
                   ref={ringOuterRef}
-                  className="absolute w-44 h-44 rounded-3xl border-2 will-change-transform"
+                  className="absolute w-36 h-36 sm:w-44 sm:h-44 rounded-3xl border-2 will-change-transform"
                   style={{
                     borderColor: panelist.accentColor,
                     transform: `scale(${1 + Math.min(0.42, audioLevel * 0.55)})`,
@@ -427,13 +438,13 @@ export function PanelistCard({
 
             {isActive && !isSpeaking && (
               <span
-                className="absolute w-40 h-40 rounded-3xl border-2 animate-pulse pointer-events-none opacity-35"
+                className="absolute w-32 h-32 sm:w-40 sm:h-40 rounded-3xl border-2 animate-pulse pointer-events-none opacity-35"
                 style={{ borderColor: panelist.accentColor }}
               />
             )}
 
             <div
-              className="w-32 h-32 rounded-3xl overflow-hidden border-2 shadow-md select-none bg-white transition-colors z-10"
+              className="w-24 h-24 sm:w-32 sm:h-32 rounded-3xl overflow-hidden border-2 shadow-md select-none bg-white transition-colors z-10"
               style={{
                 borderColor: isActive ? panelist.accentColor : panelist.tileBorder,
               }}
@@ -449,7 +460,7 @@ export function PanelistCard({
           </div>
 
           {/* 12-Bar Reactive Audio Frequency Visualizer */}
-          <div className="flex items-end justify-center gap-1.5 h-8 px-4 py-1 mt-5 rounded-full bg-white/95 backdrop-blur-md border border-[#E4E4E7] shadow-xs">
+          <div className="flex items-end justify-center gap-1.5 h-7 sm:h-8 px-3 sm:px-4 py-1 mt-3 sm:mt-5 rounded-full bg-white/95 sm:backdrop-blur-md border border-[#E4E4E7] shadow-xs">
             {BAR_WEIGHTS.map((weight, i) => {
               const scale = isSpeaking
                 ? Math.max(0.16, Math.min(1.0, 0.16 + audioLevel * weight * 0.84))
@@ -460,7 +471,7 @@ export function PanelistCard({
                   ref={(el) => {
                     spectrumBarRefs.current[i] = el;
                   }}
-                  className="w-1 h-6 rounded-full origin-bottom will-change-transform"
+                  className="w-1 h-5 sm:h-6 rounded-full origin-bottom will-change-transform"
                   style={{
                     backgroundColor: isSpeaking ? panelist.accentColor : '#D4D4D8',
                     transform: `scaleY(${scale})`,
@@ -471,11 +482,11 @@ export function PanelistCard({
             })}
           </div>
 
-          {/* Reserved Fixed-Height Slot for Status Pill (h-9, Zero Layout Shift) */}
-          <div className="h-9 mt-3 flex items-center justify-center">
-            <div className="flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/95 backdrop-blur-md border border-[#E4E4E7] text-xs font-medium text-[#18181B] shadow-2xs transition-all duration-300">
+          {/* Reserved Slot for Status Pill */}
+          <div className="min-h-9 mt-2.5 sm:mt-3 px-2 flex items-center justify-center max-w-full">
+            <div className="flex items-center justify-center gap-2 px-3 sm:px-3.5 py-1 rounded-full bg-white/95 sm:backdrop-blur-md border border-[#E4E4E7] text-[11px] sm:text-xs font-medium text-[#18181B] shadow-2xs transition-all duration-300 max-w-full text-center leading-snug">
               <span
-                className={`w-1.5 h-1.5 rounded-full ${dotColor} ${
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor} ${
                   dotPulse ? 'animate-pulse' : ''
                 }`}
               />
@@ -486,7 +497,7 @@ export function PanelistCard({
                 thinkingPauseSeconds <= 0 &&
                 typeof answerSeconds === 'number' && (
                   <span
-                    className="ml-1 pl-2 border-l border-[#E4E4E7] font-mono text-[11px] font-semibold tabular-nums"
+                    className="ml-1 pl-2 border-l border-[#E4E4E7] font-mono text-[11px] font-semibold tabular-nums shrink-0"
                     style={{
                       color:
                         answerSeconds > 80
@@ -506,24 +517,30 @@ export function PanelistCard({
         </div>
 
         {/* Bottom-Left Nameplate: Full Name, Title, and Role Description */}
-        <div className="absolute bottom-4 left-4 max-w-[calc(100%-32px)] z-20 pointer-events-auto">
-          <div className="px-4 py-2.5 rounded-2xl bg-white/95 backdrop-blur-md border border-[#E4E4E7] flex flex-col gap-0.5 shadow-sm">
-            <div className="flex items-center gap-2">
-              <span className="font-display font-bold text-base text-[#18181B] truncate">
-                {panelist.name}
-              </span>
-              <span className="text-[#A1A1AA] text-xs">·</span>
-              <span className="text-xs font-semibold" style={{ color: panelist.accentColor }}>
-                {details.title}
-              </span>
-              <div className="ml-2 pl-2 border-l border-[#E4E4E7] flex items-center gap-1.5">
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 sm:right-auto sm:bottom-4 sm:left-4 sm:max-w-[calc(100%-32px)] z-20 pointer-events-auto">
+          <div className="px-3 sm:px-4 py-2 sm:py-2.5 rounded-2xl bg-white/95 sm:backdrop-blur-md border border-[#E4E4E7] flex flex-col gap-0.5 shadow-sm">
+            <div className="flex items-center justify-between sm:justify-start gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+                <span className="font-display font-bold text-sm sm:text-base text-[#18181B] truncate">
+                  {panelist.name}
+                </span>
+                <span className="text-[#A1A1AA] text-xs shrink-0">·</span>
+                <span
+                  className="text-[11px] sm:text-xs font-semibold truncate"
+                  style={{ color: panelist.accentColor }}
+                >
+                  <span className="sm:hidden">{details.shortRole}</span>
+                  <span className="hidden sm:inline">{details.title}</span>
+                </span>
+              </div>
+              <div className="ml-1 sm:ml-2 pl-2 border-l border-[#E4E4E7] flex items-center gap-1.5 shrink-0">
                 <span className="text-[10px] uppercase font-mono text-[#71717A] tracking-wider">
                   Q:
                 </span>
                 {renderProgressDots('w-2 h-2')}
               </div>
             </div>
-            <span className="text-[11px] text-[#52525B] truncate max-w-lg">
+            <span className="hidden sm:block text-[11px] text-[#52525B] truncate max-w-lg">
               {details.subtitle}
             </span>
           </div>
@@ -552,7 +569,7 @@ export function PanelistCard({
               e.stopPropagation();
               onPassMic?.();
             }}
-            className="opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity px-2.5 py-1 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-[11px] font-semibold text-white flex items-center gap-1 shadow-xs cursor-pointer"
+            className="opacity-100 lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-opacity px-2.5 py-1 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-[11px] font-semibold text-white flex items-center gap-1 shadow-xs cursor-pointer"
             title={`Pass mic to ${panelist.name}`}
           >
             <span>{isActive ? 'Next Seat' : 'Pass Mic'}</span>
@@ -564,7 +581,7 @@ export function PanelistCard({
         {isActive ? (
           isSpeaking ? (
             <div
-              className="flex items-end gap-0.5 h-6 px-2 py-1 rounded-lg bg-white/95 backdrop-blur-md border border-[#E4E4E7] shadow-xs"
+              className="flex items-end gap-0.5 h-6 px-2 py-1 rounded-lg bg-white/95 sm:backdrop-blur-md border border-[#E4E4E7] shadow-xs"
               title="Speaking"
             >
               {[0.6, 1.2, 0.8].map((factor, i) => {
@@ -585,7 +602,7 @@ export function PanelistCard({
               })}
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/95 backdrop-blur-md border border-[#E4E4E7] text-[11px] text-[#52525B]">
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/95 sm:backdrop-blur-md border border-[#E4E4E7] text-[11px] text-[#52525B]">
               <span
                 className="w-1.5 h-1.5 rounded-full"
                 style={{ backgroundColor: panelist.accentColor }}
@@ -638,7 +655,7 @@ export function PanelistCard({
       </div>
 
       {/* Bottom-Left: Nameplate */}
-      <div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-[#E4E4E7] flex items-center justify-between gap-3 max-w-[calc(100%-24px)] pointer-events-auto z-20 shadow-xs">
+      <div className="absolute bottom-3 left-3 px-3 py-1.5 rounded-xl bg-white/95 sm:backdrop-blur-md border border-[#E4E4E7] flex items-center justify-between gap-3 max-w-[calc(100%-24px)] pointer-events-auto z-20 shadow-xs">
         <div className="flex flex-col min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <span className="font-display font-bold text-[13px] text-[#18181B] truncate">

@@ -240,10 +240,10 @@ export default function AccountPage() {
                 </h1>
                 <p className="text-xs text-[#52525B]">{data?.user.email}</p>
               </div>
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <Link
                   href="/"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] px-3.5 py-2 text-xs font-semibold text-white transition-colors"
+                  className="min-h-10 sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] px-3.5 py-2 text-xs font-semibold text-white transition-colors"
                 >
                   <span>Open Interview Board</span>
                   <ArrowRight className="w-3.5 h-3.5" />
@@ -251,7 +251,7 @@ export default function AccountPage() {
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] px-3 py-2 text-xs font-medium text-[#52525B] cursor-pointer"
+                  className="min-h-10 sm:min-h-0 inline-flex items-center gap-1.5 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] px-3 py-2 text-xs font-medium text-[#52525B] cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Sign out</span>
@@ -333,7 +333,7 @@ export default function AccountPage() {
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Candidate Name"
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
 
@@ -346,7 +346,7 @@ export default function AccountPage() {
                     onChange={(e) =>
                       setTargetExam(e.target.value === 'SBI PO' ? 'SBI PO' : 'IBPS PO')
                     }
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm bg-white focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm bg-white focus:border-[#4F46E5] focus:outline-none"
                   >
                     <option value="IBPS PO">IBPS PO</option>
                     <option value="SBI PO">SBI PO</option>
@@ -362,7 +362,7 @@ export default function AccountPage() {
                     value={degree}
                     onChange={(e) => setDegree(e.target.value)}
                     placeholder="e.g. B.Tech, B.Com"
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
 
@@ -375,7 +375,7 @@ export default function AccountPage() {
                     value={stream}
                     onChange={(e) => setStream(e.target.value)}
                     placeholder="e.g. Computer Science, Finance"
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
 
@@ -388,7 +388,7 @@ export default function AccountPage() {
                     value={graduationYear}
                     onChange={(e) => setGraduationYear(e.target.value)}
                     placeholder="2024"
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
 
@@ -399,7 +399,7 @@ export default function AccountPage() {
                   <select
                     value={preferredBank}
                     onChange={(e) => setPreferredBank(e.target.value)}
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm bg-white focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm bg-white focus:border-[#4F46E5] focus:outline-none"
                   >
                     <option value="">No preference / Any PSU Bank</option>
                     {PSU_BANK_OPTIONS.map((bank) => (
@@ -419,7 +419,7 @@ export default function AccountPage() {
                     value={hometown}
                     onChange={(e) => setHometown(e.target.value)}
                     placeholder="e.g. Lucknow"
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
 
@@ -432,7 +432,7 @@ export default function AccountPage() {
                     value={stateName}
                     onChange={(e) => setStateName(e.target.value)}
                     placeholder="e.g. Uttar Pradesh"
-                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-sm focus:border-[#4F46E5] focus:outline-none"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>
               </div>
@@ -441,7 +441,7 @@ export default function AccountPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
+                  className="w-full sm:w-auto min-h-11 sm:min-h-0 justify-center inline-flex items-center gap-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-60"
                 >
                   {saving ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -466,7 +466,7 @@ export default function AccountPage() {
                   {data.attempts.map((attempt) => (
                     <div
                       key={attempt.id}
-                      className="py-2.5 flex items-center justify-between text-xs"
+                      className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                     >
                       <div>
                         <span className="font-semibold text-[#18181B]">

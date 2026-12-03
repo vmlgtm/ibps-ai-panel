@@ -31,16 +31,23 @@ async function SelectedPackBanner({
         </span>
       </div>
       <p className="text-xs text-[#52525B] leading-relaxed">
-        Online UPI &amp; card checkout is being activated. Email{' '}
+        You can purchase {selectedPack.name} directly with instant UPI &amp; card activation on our{' '}
+        <Link
+          href={`/pricing?checkout=${selectedPack.id}`}
+          className="text-[#18181B] font-semibold hover:text-[#4F46E5] underline underline-offset-2"
+        >
+          Pricing page
+        </Link>
+        , email{' '}
         <a
           href={`mailto:${SITE_CONFIG.supportEmail}?subject=${encodeURIComponent(
-            `Early Access: ${selectedPack.name} (${selectedPack.priceLabel})`
+            `Pack Support: ${selectedPack.name} (${selectedPack.priceLabel})`
           )}`}
           className="text-[#18181B] font-semibold hover:text-[#4F46E5] underline underline-offset-2"
         >
           {SITE_CONFIG.supportEmail}
         </a>{' '}
-        for early-access pack activation, or start right away with the{' '}
+        for billing help, or start right away with the{' '}
         <Link href="/" className="text-[#18181B] font-semibold hover:text-[#4F46E5] underline underline-offset-2">
           Free Chairman Screening Drill
         </Link>

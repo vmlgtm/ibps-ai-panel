@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { authClient } from '@/lib/auth/client';
 import { PSU_BANK_OPTIONS } from '@/lib/rbi-factsheet';
+import { PRICING_PACKS } from '@/lib/site-config';
 import {
   AlertCircle,
   ArrowRight,
@@ -14,6 +15,7 @@ import {
   CheckCircle2,
   Loader2,
   LogOut,
+  Receipt,
   Save,
   Sparkles,
 } from 'lucide-react';
@@ -37,6 +39,7 @@ interface AccountResponse {
     preferredBank: string | null;
     drillCredits: number;
     fullMockCredits: number;
+    creditsExpiresAt?: string | null;
   } | null;
   attempts: Array<{
     id: string;
@@ -47,6 +50,66 @@ interface AccountResponse {
     verdict: string;
     createdAt: string;
   }>;
+  orders?: Array<{
+    id: string;
+    packId: string;
+    amountPaise: number;
+    currency: string;
+    razorpayOrderId: string;
+    razorpayPaymentId: string | null;
+    creditedAt: string | null;
+    createdAt: string;
+  }>;
+}
+
+function getPackLabel(packId: string): string {
+  return PRICING_PACKS.find((p) => p.id === packId)?.name ?? packId;
+}
+
+function formatIndianDate(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  });
+}
+
+function PaymentSuccessBanner() {
+  const searchParams = useSearchParams();
+  if (searchParams.get('payment') !== 'success') return null;
+
+  const packId = searchParams.get('pack') || '';
+  const paymentId = searchParams.get('paymentId');
+  const packName = packId ? getPackLabel(packId) : 'Practice Pack';
+
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
+      <div className="flex items-start gap-2.5">
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+        <div className="space-y-0.5">
+          <p className="font-semibold text-emerald-950">
+            Payment successful — {packName} credits added to your account!
+          </p>
+          {paymentId && (
+            <p className="text-emerald-800">
+              Payment ID: <span className="font-mono font-medium">{paymentId}</span>
+            </p>
+          )}
+        </div>
+      </div>
+      <Link
+        href="/"
+        className="inline-flex items-center gap-1.5 self-start sm:self-center rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
+      >
+        <span>Start Practice Interview</span>
+        <ArrowRight className="w-3.5 h-3.5" />
+      </Link>
+    </div>
+  );
 }
 
 export default function AccountPage() {
@@ -56,6 +119,7 @@ export default function AccountPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [creditsExpiryLabel, setCreditsExpiryLabel] = useState<string | null>(null);
 
   const [fullName, setFullName] = useState('');
   const [degree, setDegree] = useState('');
@@ -90,6 +154,12 @@ export default function AccountPage() {
           setStateName(json.profile.state || '');
           setTargetExam(json.profile.targetExam === 'SBI PO' ? 'SBI PO' : 'IBPS PO');
           setPreferredBank(json.profile.preferredBank || '');
+          const expiresAt = json.profile.creditsExpiresAt;
+          if (expiresAt && new Date(expiresAt).getTime() > Date.now()) {
+            setCreditsExpiryLabel(formatIndianDate(expiresAt));
+          } else {
+            setCreditsExpiryLabel(null);
+          }
         }
       } catch (err: unknown) {
         if (active) {
@@ -150,6 +220,9 @@ export default function AccountPage() {
       <SiteHeader />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+        <Suspense fallback={null}>
+          <PaymentSuccessBanner />
+        </Suspense>
         {loading ? (
           <div className="rounded-2xl border border-[#E4E4E7] p-10 flex items-center justify-center gap-2 text-sm text-[#52525B]">
             <Loader2 className="w-4 h-4 animate-spin" />
@@ -213,6 +286,9 @@ export default function AccountPage() {
                   {data?.profile?.fullMockCredits ?? 0}
                 </p>
                 <p className="text-xs text-[#71717A] mt-1">
+                  {creditsExpiryLabel ? (
+                    <span>Valid until {creditsExpiryLabel} · </span>
+                  ) : null}
                   <Link href="/pricing" className="text-[#4F46E5] hover:underline">
                     View Starter &amp; Board Pass packs
                   </Link>
@@ -414,6 +490,44 @@ export default function AccountPage() {
                 </div>
               )}
             </section>
+
+            {data?.orders && data.orders.length > 0 && (
+              <section className="rounded-2xl border border-[#E4E4E7] p-5 sm:p-6 space-y-3 bg-white">
+                <div className="flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-[#4F46E5]" />
+                  <h2 className="font-display text-lg font-bold text-[#18181B]">
+                    Payment Receipts
+                  </h2>
+                </div>
+                <div className="divide-y divide-[#F4F4F5]">
+                  {data.orders.map((order) => (
+                    <div
+                      key={order.id}
+                      className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold text-[#18181B]">
+                          {getPackLabel(order.packId)}
+                        </span>
+                        {order.razorpayPaymentId && (
+                          <span className="text-[#71717A] font-mono ml-2">
+                            {order.razorpayPaymentId}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono font-semibold text-[#18181B]">
+                          ₹{Math.round(order.amountPaise / 100)}
+                        </span>
+                        <span className="text-[#71717A]">
+                          {formatIndianDate(order.creditedAt || order.createdAt) || 'Paid'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </>
         )}
       </main>

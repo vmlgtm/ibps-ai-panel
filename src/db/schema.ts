@@ -48,6 +48,29 @@ export const interviewAttempts = pgTable(
   ]
 );
 
+export const paymentOrders = pgTable(
+  'payment_orders',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    razorpayOrderId: text('razorpay_order_id').notNull().unique(),
+    razorpayPaymentId: text('razorpay_payment_id').unique(),
+    userId: text('user_id').notNull(),
+    packId: text('pack_id').notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    currency: text('currency').notNull().default('INR'),
+    status: text('status').notNull().default('created'),
+    source: text('source'),
+    creditedAt: timestamp('credited_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('payment_orders_user_created_idx').on(table.userId, table.createdAt),
+  ]
+);
+
 export type CandidateProfileRow = typeof candidateProfiles.$inferSelect;
 export type NewCandidateProfileRow = typeof candidateProfiles.$inferInsert;
 export type InterviewAttemptRow = typeof interviewAttempts.$inferSelect;
+export type PaymentOrderRow = typeof paymentOrders.$inferSelect;
+export type NewPaymentOrderRow = typeof paymentOrders.$inferInsert;

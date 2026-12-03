@@ -18,6 +18,9 @@ export default auth.middleware({
     '/api/token',
     '/api/dossier',
     '/api/evaluate',
+    '/api/payments/create-order',
+    '/api/payments/verify',
+    '/api/webhooks/razorpay',
   ],
 });
 

@@ -55,7 +55,7 @@ export const PRICING_PACKS: PricingPack[] = [
     perSessionNote: '₹66 per full 4-member board',
     validityLabel: '60-day validity · One-time payment',
     ctaLabel: 'Get Starter Pack',
-    ctaHref: '/contact?pack=starter',
+    ctaHref: '/pricing',
     features: [
       '3 Full 4-Member Board Interviews (Chairman, RBI, Economist, HR)',
       'Pre-interview dossier with RBI & current affairs brief',
@@ -74,7 +74,7 @@ export const PRICING_PACKS: PricingPack[] = [
     validityLabel: '60-day validity · One-time payment',
     popular: true,
     ctaLabel: 'Get Complete Board Pass',
-    ctaHref: '/contact?pack=board-pass',
+    ctaHref: '/pricing',
     features: [
       '5 Full 4-Member Board Interviews + 5 Single-Seat Drills',
       'Standard & Stress Panel board temperaments',

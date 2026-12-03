@@ -1,0 +1,279 @@
+'use client';
+
+import React, { useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowRight, CheckCircle2, Loader2 } from 'lucide-react';
+import { authClient } from '@/lib/auth/client';
+
+interface RazorpaySuccessResponse {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+interface RazorpayFailureEvent {
+  error?: {
+    description?: string;
+    reason?: string;
+  };
+}
+
+interface RazorpayOptions {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  prefill?: {
+    name?: string;
+    email?: string;
+  };
+  theme?: {
+    color?: string;
+  };
+  modal?: {
+    ondismiss?: () => void;
+  };
+  handler: (response: RazorpaySuccessResponse) => void | Promise<void>;
+}
+
+interface RazorpayInstance {
+  open: () => void;
+  on: (event: 'payment.failed', cb: (response: RazorpayFailureEvent) => void) => void;
+}
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: RazorpayOptions) => RazorpayInstance;
+  }
+}
+
+let razorpayScriptPromise: Promise<boolean> | null = null;
+
+function loadRazorpayScript(): Promise<boolean> {
+  if (typeof window === 'undefined') return Promise.resolve(false);
+  if (window.Razorpay) return Promise.resolve(true);
+  if (razorpayScriptPromise) return razorpayScriptPromise;
+
+  razorpayScriptPromise = new Promise<boolean>((resolve) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]'
+    );
+    if (existing) {
+      existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
+      existing.addEventListener('error', () => {
+        razorpayScriptPromise = null;
+        resolve(false);
+      }, { once: true });
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.onload = () => resolve(Boolean(window.Razorpay));
+    script.onerror = () => {
+      razorpayScriptPromise = null;
+      resolve(false);
+    };
+    document.body.appendChild(script);
+  });
+
+  return razorpayScriptPromise;
+}
+
+interface CreateOrderResponse {
+  orderId: string;
+  amount: number;
+  currency: string;
+  keyId: string;
+  pack: {
+    id: 'starter' | 'board-pass';
+    name: string;
+    description: string;
+  };
+  prefill: {
+    name: string;
+    email: string;
+  };
+  error?: string;
+}
+
+export function PricingCheckoutNotice() {
+  const searchParams = useSearchParams();
+  const checkoutPack = searchParams.get('checkout');
+  if (checkoutPack !== 'starter' && checkoutPack !== 'board-pass') return null;
+
+  const packName = checkoutPack === 'board-pass' ? 'Complete Board Pass' : 'Starter Pack';
+
+  return (
+    <div className="rounded-2xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 py-3 flex items-center gap-2.5 text-xs text-[#312E81]">
+      <CheckCircle2 className="w-4 h-4 text-[#4F46E5] shrink-0" />
+      <span>
+        Signed in! Click <strong>Get {packName}</strong> below to complete your Razorpay UPI or
+        card checkout.
+      </span>
+    </div>
+  );
+}
+
+export function RazorpayCheckoutButton({
+  packId,
+  label,
+  popular = false,
+}: {
+  packId: 'starter' | 'board-pass';
+  label: string;
+  popular?: boolean;
+}) {
+  const router = useRouter();
+  const { data: session } = authClient.useSession();
+  const [status, setStatus] = useState<'idle' | 'creating' | 'verifying'>('idle');
+  const [error, setError] = useState<string | null>(null);
+
+  const handleCheckout = async () => {
+    setError(null);
+
+    if (!session?.user) {
+      router.push(`/auth/sign-in?redirectTo=${encodeURIComponent(`/pricing?checkout=${packId}`)}`);
+      return;
+    }
+
+    setStatus('creating');
+    try {
+      const [scriptLoaded, orderRes] = await Promise.all([
+        loadRazorpayScript(),
+        fetch('/api/payments/create-order', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ packId }),
+        }),
+      ]);
+
+      if (orderRes.status === 401) {
+        router.push(
+          `/auth/sign-in?redirectTo=${encodeURIComponent(`/pricing?checkout=${packId}`)}`
+        );
+        setStatus('idle');
+        return;
+      }
+
+      const orderData = (await orderRes.json().catch(() => ({}))) as CreateOrderResponse;
+      if (!orderRes.ok || !orderData.orderId) {
+        throw new Error(orderData.error || 'Could not start checkout. Please try again.');
+      }
+
+      if (!scriptLoaded || !window.Razorpay) {
+        throw new Error(
+          'Unable to load Razorpay Checkout. Check your connection or disable script blockers and retry.'
+        );
+      }
+
+      const rzp = new window.Razorpay({
+        key: orderData.keyId,
+        amount: orderData.amount,
+        currency: orderData.currency,
+        name: 'Merit',
+        description: orderData.pack.description,
+        order_id: orderData.orderId,
+        prefill: {
+          name: orderData.prefill.name || undefined,
+          email: orderData.prefill.email || undefined,
+        },
+        theme: { color: '#4F46E5' },
+        modal: {
+          ondismiss: () => setStatus('idle'),
+        },
+        handler: async (response) => {
+          setStatus('verifying');
+          setError(null);
+          try {
+            const verifyRes = await fetch('/api/payments/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(response),
+            });
+            const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+              success?: boolean;
+              error?: string;
+            };
+            if (!verifyRes.ok || !verifyData.success) {
+              throw new Error(
+                verifyData.error ||
+                  `Verification is still syncing for Payment ID ${response.razorpay_payment_id}. Check your Account page shortly or contact support.`
+              );
+            }
+
+            router.push(
+              `/account?payment=success&pack=${packId}&paymentId=${encodeURIComponent(
+                response.razorpay_payment_id
+              )}`
+            );
+            router.refresh();
+          } catch (verifyErr) {
+            setError(
+              verifyErr instanceof Error
+                ? verifyErr.message
+                : `Payment ${response.razorpay_payment_id} received, but instant verification failed. Credits will sync automatically via webhook.`
+            );
+            setStatus('idle');
+          }
+        },
+      });
+
+      rzp.on('payment.failed', (failure) => {
+        setError(
+          failure?.error?.description ||
+            'Payment failed or was declined. No amount was credited; please try again.'
+        );
+        setStatus('idle');
+      });
+
+      rzp.open();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start checkout.');
+      setStatus('idle');
+    }
+  };
+
+  const busy = status !== 'idle';
+  const buttonText =
+    status === 'creating'
+      ? 'Opening Razorpay...'
+      : status === 'verifying'
+        ? 'Confirming credits...'
+        : label;
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={handleCheckout}
+        disabled={busy}
+        className={`w-full py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+          popular
+            ? 'bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_2px_0_#000] active:translate-y-0.5'
+            : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'
+        }`}
+      >
+        {busy ? (
+          <>
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>{buttonText}</span>
+          </>
+        ) : (
+          <>
+            <span>{buttonText}</span>
+            <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </>
+        )}
+      </button>
+      {error && (
+        <p className="text-[11px] text-rose-600 text-center leading-snug" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

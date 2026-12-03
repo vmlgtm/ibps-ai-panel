@@ -1,8 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { Suspense } from 'react';
 import { Check, ShieldAlert, ArrowRight } from 'lucide-react';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
+import {
+  PricingCheckoutNotice,
+  RazorpayCheckoutButton,
+} from '@/components/RazorpayCheckoutButton';
 import { PRICING_PACKS, SITE_CONFIG } from '@/lib/site-config';
 
 export const metadata: Metadata = {
@@ -73,6 +78,11 @@ export default function PricingPage() {
           </p>
         </section>
 
+        {/* Post-sign-in checkout reminder */}
+        <Suspense fallback={null}>
+          <PricingCheckoutNotice />
+        </Suspense>
+
         {/* Pricing Grid */}
         <section aria-label="Pricing packs" className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {PRICING_PACKS.map((pack) => (
@@ -124,20 +134,24 @@ export default function PricingPage() {
               </div>
 
               <div className="space-y-2 pt-2">
-                <Link
-                  href={pack.ctaHref}
-                  className={`w-full py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 ${
-                    pack.popular || pack.priceInr === 0
-                      ? 'bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_2px_0_#000] active:translate-y-0.5'
-                      : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'
-                  }`}
-                >
-                  <span>{pack.ctaLabel}</span>
-                  <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
-                </Link>
+                {pack.id === 'starter' || pack.id === 'board-pass' ? (
+                  <RazorpayCheckoutButton
+                    packId={pack.id}
+                    label={pack.ctaLabel}
+                    popular={pack.popular}
+                  />
+                ) : (
+                  <Link
+                    href={pack.ctaHref}
+                    className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_2px_0_#000] active:translate-y-0.5"
+                  >
+                    <span>{pack.ctaLabel}</span>
+                    <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  </Link>
+                )}
                 {pack.priceInr > 0 && (
                   <p className="text-[11px] text-center text-[#71717A]">
-                    Early-access activation via support · 60-day validity
+                    Instant UPI / Card activation via Razorpay · 60-day validity
                   </p>
                 )}
               </div>

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { auth } from '@/lib/auth/server';
-import { candidateProfiles, getDb, interviewAttempts } from '@/db';
+import { candidateProfiles, getDb, interviewAttempts, paymentOrders } from '@/db';
 
 const ALLOWED_EXAMS = new Set(['IBPS PO', 'SBI PO']);
 
@@ -54,6 +54,22 @@ export async function GET() {
       .orderBy(desc(interviewAttempts.createdAt))
       .limit(10);
 
+    const orders = await db
+      .select({
+        id: paymentOrders.id,
+        packId: paymentOrders.packId,
+        amountPaise: paymentOrders.amountPaise,
+        currency: paymentOrders.currency,
+        razorpayOrderId: paymentOrders.razorpayOrderId,
+        razorpayPaymentId: paymentOrders.razorpayPaymentId,
+        creditedAt: paymentOrders.creditedAt,
+        createdAt: paymentOrders.createdAt,
+      })
+      .from(paymentOrders)
+      .where(and(eq(paymentOrders.userId, userId), eq(paymentOrders.status, 'paid')))
+      .orderBy(desc(paymentOrders.createdAt))
+      .limit(10);
+
     return NextResponse.json({
       user: {
         id: session.user.id,
@@ -63,6 +79,7 @@ export async function GET() {
       },
       profile: profile ?? null,
       attempts,
+      orders,
     });
   } catch (error) {
     console.error('Error loading account:', error);

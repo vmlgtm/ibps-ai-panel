@@ -47,6 +47,8 @@ import {
   RotateCcw,
 } from 'lucide-react';
 
+const IS_DEV = process.env.NODE_ENV === 'development';
+
 export default function HomePage() {
   const router = useRouter();
 
@@ -296,7 +298,7 @@ export default function HomePage() {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : 'Failed to initialize boardroom. Please verify your Gemini API key.'
+          : 'Unable to prepare your interview session. Please try again.'
       );
       setIsPreparing(false);
       setPreparationStep('');
@@ -353,18 +355,20 @@ export default function HomePage() {
               <span className="sm:hidden">Ref</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setApiKeyModalOpen(true)}
-              aria-label="Gemini API key settings"
-              title={geminiApiKey ? 'Custom Gemini API Key active' : 'Configure custom Gemini API key'}
-              className="relative p-2 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition-colors cursor-pointer"
-            >
-              <Key className="w-3.5 h-3.5" strokeWidth={1.75} />
-              {geminiApiKey && (
-                <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
-              )}
-            </button>
+            {IS_DEV && (
+              <button
+                type="button"
+                onClick={() => setApiKeyModalOpen(true)}
+                aria-label="Gemini API key settings"
+                title={geminiApiKey ? 'Custom Gemini API Key active' : 'Configure custom Gemini API key'}
+                className="relative p-2 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition-colors cursor-pointer"
+              >
+                <Key className="w-3.5 h-3.5" strokeWidth={1.75} />
+                {geminiApiKey && (
+                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
+                )}
+              </button>
+            )}
           </>
         }
       />
@@ -1266,8 +1270,8 @@ export default function HomePage() {
 
       <SiteFooter />
 
-      {/* API Key Modal */}
-      {apiKeyModalOpen && (
+      {/* API Key Modal (Dev Only) */}
+      {IS_DEV && apiKeyModalOpen && (
         <div className="fixed inset-0 z-50 bg-[#18181B]/40 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-2xl border border-[#E4E4E7] bg-white text-[#18181B] p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
@@ -1319,8 +1323,8 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Key Saved Toast */}
-      {keySavedToast && (
+      {/* Key Saved Toast (Dev Only) */}
+      {IS_DEV && keySavedToast && (
         <div className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl bg-[#18181B] text-white text-xs shadow-xl flex items-center gap-2">
           <Check className="w-4 h-4 text-[#34D399]" strokeWidth={2} />
           <span>API Key saved locally.</span>

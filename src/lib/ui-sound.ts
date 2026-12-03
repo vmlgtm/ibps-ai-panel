@@ -156,6 +156,35 @@ export function playDoneSpeakingPop(): void {
 }
 
 /**
+ * Warm ascending three-note speaker verification chime (440Hz -> 554.37Hz -> 659.25Hz).
+ * Always plays on explicit user "Test Speaker" click even if room micro-chimes are muted.
+ */
+export function playSpeakerTestChime(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const freqs = [440, 554.37, 659.25];
+    freqs.forEach((freq, idx) => {
+      const start = now + idx * 0.11;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, start);
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(0.06, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.23);
+    });
+  } catch {
+    // Fail silently
+  }
+}
+
+/**
  * Soft 25ms tick (400Hz when active/unmuted, 300Hz when inactive/muted)
  * Played on toggling mic or camera.
  */

@@ -44,6 +44,8 @@ export type LiveSessionStatus =
   | 'completed'
   | 'error';
 
+export type MicInputMode = 'auto' | 'ptt';
+
 export interface PanelBoardControllerCallbacks {
   onStatusChange?: (status: LiveSessionStatus) => void;
   onActiveSeatChange?: (seat: PanelSeatId, panelist: PanelistConfig) => void;
@@ -57,6 +59,9 @@ export interface PanelBoardControllerCallbacks {
     entries: TranscriptEntry[],
     livePartial?: { speaker: 'panelist' | 'candidate'; text: string }
   ) => void;
+  onThinkingPauseChange?: (remainingSeconds: number) => void;
+  onReconnectingChange?: (info: { active: boolean; message?: string }) => void;
+  onDeviceRecovered?: (message: string) => void;
   onInterviewComplete?: (closingSummary: string) => void;
   onError?: (error: Error) => void;
 }
@@ -66,6 +71,8 @@ export interface PanelBoardLiveControllerOptions {
   model?: string;
   voices?: PanelistVoiceMap;
   thinkingLevel?: 'minimal' | 'low' | 'medium';
+  micInputMode?: MicInputMode;
+  micDeviceId?: string;
   profile: CandidateProfile;
   dossier: PreInterviewDossier;
   initialSeat?: PanelSeatId;
@@ -83,27 +90,22 @@ const FALLBACK_MODELS = [
 ];
 
 /**
- * Resamples Float32 audio samples to 16,000 Hz for Gemini Live audio input.
+ * Resamples Float32 audio samples to 16,000 Hz using linear interpolation
+ * (used only by the ScriptProcessorNode fallback when AudioWorklet is unavailable).
  */
 function resampleTo16k(input: Float32Array, inputSampleRate: number): Float32Array {
-  if (inputSampleRate === 16000) return input;
+  if (inputSampleRate === 16000 || input.length === 0) return input;
   const ratio = inputSampleRate / 16000;
-  const newLength = Math.round(input.length / ratio);
+  const newLength = Math.max(1, Math.round(input.length / ratio));
   const result = new Float32Array(newLength);
-  let offsetResult = 0;
-  let offsetInput = 0;
 
-  while (offsetResult < result.length) {
-    const nextOffsetInput = Math.round((offsetResult + 1) * ratio);
-    let accum = 0;
-    let count = 0;
-    for (let i = offsetInput; i < nextOffsetInput && i < input.length; i++) {
-      accum += input[i];
-      count++;
-    }
-    result[offsetResult] = count > 0 ? accum / count : input[offsetInput] || 0;
-    offsetResult++;
-    offsetInput = nextOffsetInput;
+  for (let i = 0; i < newLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[Math.min(idx, input.length - 1)];
+    const s1 = input[Math.min(idx + 1, input.length - 1)];
+    result[i] = s0 + (s1 - s0) * frac;
   }
   return result;
 }
@@ -202,6 +204,32 @@ export class PanelBoardLiveController {
   private reconnectAttempts = 0;
   private lastTurnSignalSentAt = 0;
 
+  // Pre-Speech Noise Gate & Turn Recovery State
+  private micInputMode: MicInputMode = 'auto';
+  private isPttActive = false;
+  private thinkingPauseUntil = 0;
+  private thinkingPauseIntervalId: ReturnType<typeof setInterval> | null = null;
+  private wasMicGatedLastFrame = true;
+  private hasTurnAudioStarted = false;
+  private consecutiveSpeechMs = 0;
+  private ambientNoiseFloorRms = 0.004;
+  private preRollPcmFrames: string[] = [];
+  private receivedAudioInCurrentModelTurn = false;
+  private lastModelActivityAt = 0;
+  private lastClientContentSentAt = 0;
+  private ignoreNextEmptyTurnComplete = false;
+  private consecutiveInterruptRecoveries = 0;
+  private consecutiveEmptyTurnRetries = 0;
+  private lastCandidateTurnText = '';
+  private generationCompleteTimer: ReturnType<typeof setTimeout> | null = null;
+  private responseWatchdogStage = 0;
+  private hasServerNoInterruption = true;
+  private winningAttemptProfile: {
+    includeRealtimeInputConfig: boolean;
+    includeModernFeatures: boolean;
+    useExtendedVoice: boolean;
+  } | null = null;
+
   // Live Session
   private aiClient: GoogleGenAI;
   private activeApiVersion: 'v1beta' | 'v1alpha';
@@ -213,19 +241,47 @@ export class PanelBoardLiveController {
   private pendingHandoffSeat: PanelSeatId | null = null;
   private pendingInterviewComplete: string | null = null;
   private handoffTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private prewarmedSeat: {
+    seat: PanelSeatId;
+    routeControls: {
+      active: boolean;
+      closedEarly: boolean;
+      bufferedMessages: LiveServerMessage[];
+    };
+    promise: Promise<{
+      session: Session;
+      voice: ResolvedPanelistVoice;
+      model: string;
+      apiVersion: 'v1beta' | 'v1alpha';
+      client: GoogleGenAI;
+      attempt: {
+        includeRealtimeInputConfig: boolean;
+        includeModernFeatures: boolean;
+        useExtendedVoice: boolean;
+      };
+    } | null>;
+  } | null = null;
 
   // Audio Pipeline - Mic Input
+  private selectedMicDeviceId?: string;
+  private isRecoveringMic = false;
+  private handleDeviceChangeBound: (() => void) | null = null;
   private micStream: MediaStream | null = null;
   private micContext: AudioContext | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
+  private micWorkletNode: AudioWorkletNode | null = null;
   private micProcessor: ScriptProcessorNode | null = null;
   private micMuteGain: GainNode | null = null;
 
   // Audio Pipeline - Speaker Output
   private playbackContext: AudioContext | null = null;
+  private playbackGainNode: GainNode | null = null;
+  private compressorNode: DynamicsCompressorNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   private scheduledSources: AudioBufferSourceNode[] = [];
   private nextPlayTime: number = 0;
+  private jitterBufferLeadSec = 0.09;
+  private isFirstChunkOfTurn = true;
   private meterIntervalId: ReturnType<typeof setInterval> | null = null;
   private smoothedPanelistLevel: number = 0;
   private smoothedCandidateLevel: number = 0;
@@ -252,6 +308,8 @@ export class PanelBoardLiveController {
     this.workingModel = options.model || DEFAULT_LIVE_MODEL;
     this.voices = options.voices || {};
     this.thinkingLevel = options.thinkingLevel;
+    this.micInputMode = options.micInputMode || 'auto';
+    this.selectedMicDeviceId = options.micDeviceId || undefined;
     this.profile = options.profile;
     this.dossier = options.dossier;
     this.activeSeat = options.initialSeat || 1;
@@ -306,11 +364,24 @@ export class PanelBoardLiveController {
   public async disconnect(): Promise<void> {
     this.isDestroyed = true;
     this.isIntentionallyClosing = true;
+    this.isPttActive = false;
+    this.clearThinkingPause(false);
     this.clearPendingHandoffTimer();
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
+    this.discardPrewarmedSeat();
     this.flushPanelistTranscript();
     this.flushCandidateTranscript();
+
+    if (
+      this.handleDeviceChangeBound &&
+      typeof navigator !== 'undefined' &&
+      navigator.mediaDevices?.removeEventListener
+    ) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.handleDeviceChangeBound);
+      this.handleDeviceChangeBound = null;
+    }
 
     // Close Gemini Live session
     if (this.activeSession) {
@@ -333,11 +404,19 @@ export class PanelBoardLiveController {
 
     // Cleanup Mic Stream
     if (this.micStream) {
-      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
       this.micStream = null;
     }
 
     // Cleanup Mic AudioContext
+    if (this.micWorkletNode) {
+      this.micWorkletNode.port.onmessage = null;
+      this.micWorkletNode.disconnect();
+      this.micWorkletNode = null;
+    }
     if (this.micProcessor) {
       this.micProcessor.disconnect();
       this.micProcessor = null;
@@ -358,6 +437,14 @@ export class PanelBoardLiveController {
     }
 
     // Cleanup Playback AudioContext
+    if (this.playbackGainNode) {
+      this.playbackGainNode.disconnect();
+      this.playbackGainNode = null;
+    }
+    if (this.compressorNode) {
+      this.compressorNode.disconnect();
+      this.compressorNode = null;
+    }
     if (this.analyserNode) {
       this.analyserNode.disconnect();
       this.analyserNode = null;
@@ -383,9 +470,12 @@ export class PanelBoardLiveController {
     if (targetSeat === this.activeSeat) return;
 
     this.stopPlaybackQueue();
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearPendingHandoffTimer();
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
     this.pendingHandoffSeat = null;
     this.pendingInterviewComplete = null;
     this.pendingAutoContinuationReason = null;
@@ -404,13 +494,25 @@ export class PanelBoardLiveController {
     const cleanText = text.trim();
     if (!cleanText || !this.activeSession || this.isDestroyed) return;
 
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
     this.currentCandidateChunkText = '';
     this.latestInterimCandidateText = '';
     this.hasCandidateVoiceActivityInTurn = false;
+    this.hasTurnAudioStarted = false;
+    this.consecutiveSpeechMs = 0;
+    this.preRollPcmFrames = [];
     this.consecutiveShortFillerAutoNudges = 0;
     this.pendingAutoContinuationReason = null;
+    this.consecutiveEmptyTurnRetries = 0;
+    this.consecutiveInterruptRecoveries = 0;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.responseWatchdogStage = 0;
+    this.lastCandidateTurnText = cleanText;
 
     // Append to transcript
     this.addTranscriptEntry({
@@ -459,8 +561,8 @@ export class PanelBoardLiveController {
    * flushes candidate audio with Hybrid VAD (`audioStreamEnd`), gates the mic, and
    * ensures Gemini Live takes the floor without cutting off an active response.
    */
-  public finishCandidateTurn(): void {
-    if (!this.activeSession || this.isDestroyed) return;
+  public finishCandidateTurn(): boolean {
+    if (!this.activeSession || this.isDestroyed) return false;
 
     // Ensure browser audio contexts remain unlocked on user gesture
     if (this.playbackContext?.state === 'suspended') {
@@ -470,58 +572,88 @@ export class PanelBoardLiveController {
       void this.micContext.resume().catch(() => {});
     }
 
-    // Do not interrupt a panelist who is already generating or playing audio
-    if (this.isModelGenerating || this.scheduledSources.length > 0) {
-      return;
+    // Do not interrupt a panelist who is actively playing or freshly generating audio;
+    // however, if isModelGenerating got stuck without active playback or server activity, unstick it.
+    if (this.scheduledSources.length > 0) {
+      return false;
+    }
+    if (this.isModelGenerating) {
+      if (Date.now() - this.lastModelActivityAt < 1500) {
+        return false;
+      }
+      this.isModelGenerating = false;
+      this.activeInteractionStatus = null;
     }
 
     // Debounce accidental double-taps while a turn signal is already in flight
     if (this.isAwaitingPanelistResponse && Date.now() - this.lastTurnSignalSentAt < 1500) {
-      return;
+      return false;
     }
 
     this.lastTurnSignalSentAt = Date.now();
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
     playDoneSpeakingPop();
 
     // 1. Capture any accumulated candidate transcription (including interim text)
     const spoken = (this.currentCandidateChunkText + this.latestInterimCandidateText).trim();
-    const candidateSpoke = spoken.length > 0 || this.hasCandidateVoiceActivityInTurn;
+    const hadStreamedAudio = this.hasStreamedCandidateAudioInTurn;
+    const candidateSpoke =
+      spoken.length > 0 || this.hasCandidateVoiceActivityInTurn || hadStreamedAudio;
+    this.lastCandidateTurnText = spoken;
     this.flushCandidateTranscript();
 
-    // 2. Gate mic immediately and flush server VAD buffer cleanly
+    // Clear any un-triggered pre-roll noise buffer
+    this.preRollPcmFrames = [];
+    this.consecutiveSpeechMs = 0;
+    this.hasTurnAudioStarted = false;
+
+    // 2. Gate mic immediately, reset turn recovery counters, and flush server VAD buffer cleanly
     this.isAwaitingPanelistResponse = true;
     this.hasCandidateVoiceActivityInTurn = false;
     this.pendingAutoContinuationReason = null;
+    this.consecutiveEmptyTurnRetries = 0;
+    this.consecutiveInterruptRecoveries = 0;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.responseWatchdogStage = 0;
     this.setStatus('speaking');
     this.sendAudioStreamEndOnce();
 
     // 3. Coordinate Hybrid VAD vs direct continuation
-    if (candidateSpoke) {
-      // Give automatic/hybrid VAD 1200ms to respond before sending explicit clientContent
+    if (candidateSpoke && hadStreamedAudio) {
+      // Give automatic/hybrid VAD 2200ms to respond before sending explicit clientContent
+      // (avoids self-interrupting normal 1.2s-2.0s TTFT responses)
       this.hybridVadFallbackTimer = setTimeout(() => {
         this.hybridVadFallbackTimer = null;
         if (
           this.isDestroyed ||
           !this.activeSession ||
           this.isModelGenerating ||
+          this.receivedAudioInCurrentModelTurn ||
           this.scheduledSources.length > 0 ||
           this.currentPanelistChunkText.trim()
         ) {
           return;
         }
-        // Flush any late-arriving transcription chunks from the 1200ms Hybrid VAD window
+        // Flush any late-arriving transcription chunks from the Hybrid VAD window
         const lateSpoken = (
           this.currentCandidateChunkText + this.latestInterimCandidateText
         ).trim();
         this.flushCandidateTranscript();
         const combinedSpoken = lateSpoken || spoken;
+        this.lastCandidateTurnText = combinedSpoken;
         const basePromptText = combinedSpoken
           ? `[Candidate finished answering: "${combinedSpoken}"]`
           : '[Candidate has finished speaking. Please respond to their answer and ask your next question.]';
         this.sendClientTurnText(this.appendQuotaCompleteHintIfReady(basePromptText));
-      }, 1200);
+      }, 2200);
+    } else if (spoken) {
+      const basePromptText = `[Candidate finished answering: "${spoken}"]`;
+      this.sendClientTurnText(this.appendQuotaCompleteHintIfReady(basePromptText));
     } else {
       // User pressed the button without speaking (panelist stopped mid-way or stalled)
       this.requestPanelistContinuation('manual-nudge');
@@ -529,6 +661,7 @@ export class PanelBoardLiveController {
 
     // 4. Recovery watchdog if no model turn arrives within 4.5 seconds
     this.armResponseWatchdog();
+    return true;
   }
 
   public isMuted(): boolean {
@@ -559,6 +692,224 @@ export class PanelBoardLiveController {
     return this.getTargetVoiceForSeat(seat, this.workingModel, true);
   }
 
+  public getMicInputMode(): MicInputMode {
+    return this.micInputMode;
+  }
+
+  public setMicInputMode(mode: MicInputMode): void {
+    if (this.micInputMode === mode) return;
+    this.micInputMode = mode;
+    if (mode === 'ptt') {
+      this.isPttActive = false;
+      this.preRollPcmFrames = [];
+      this.consecutiveSpeechMs = 0;
+      this.sendAudioStreamEndOnce();
+    }
+    playToggleClick(mode === 'auto');
+  }
+
+  public startPushToTalk(): boolean {
+    if (
+      this.isDestroyed ||
+      !this.activeSession ||
+      this.micInputMode !== 'ptt' ||
+      this.isMicMuted ||
+      this.isReconnecting
+    ) {
+      return false;
+    }
+    if (
+      this.isAwaitingPanelistResponse ||
+      this.isModelGenerating ||
+      this.scheduledSources.length > 0
+    ) {
+      return false;
+    }
+
+    if (this.playbackContext?.state === 'suspended') {
+      void this.playbackContext.resume().catch(() => {});
+    }
+    if (this.micContext?.state === 'suspended') {
+      void this.micContext.resume().catch(() => {});
+    }
+
+    if (this.thinkingPauseUntil > 0) {
+      this.clearThinkingPause(true);
+    }
+
+    this.isPttActive = true;
+    this.hasTurnAudioStarted = true;
+    this.hasCandidateVoiceActivityInTurn = true;
+    this.wasMicGatedLastFrame = false;
+    playToggleClick(true);
+    return true;
+  }
+
+  public stopPushToTalk(): boolean {
+    if (!this.isPttActive) return false;
+    this.isPttActive = false;
+    return this.finishCandidateTurn();
+  }
+
+  public startThinkingPause(seconds = 10): boolean {
+    if (
+      this.isDestroyed ||
+      !this.activeSession ||
+      this.isReconnecting ||
+      this.isAwaitingPanelistResponse ||
+      this.isModelGenerating ||
+      this.scheduledSources.length > 0
+    ) {
+      return false;
+    }
+
+    if (this.isPttActive) {
+      this.isPttActive = false;
+    }
+    this.clearThinkingPause(false);
+
+    const clampedSeconds = Math.max(3, Math.min(30, Math.round(seconds)));
+    this.thinkingPauseUntil = Date.now() + clampedSeconds * 1000;
+    this.preRollPcmFrames = [];
+    this.consecutiveSpeechMs = 0;
+
+    playToggleClick(false);
+    let lastReported = clampedSeconds;
+    this.callbacks.onThinkingPauseChange?.(clampedSeconds);
+
+    this.thinkingPauseIntervalId = setInterval(() => {
+      if (this.isDestroyed) {
+        this.clearThinkingPause(false);
+        return;
+      }
+      const remaining = Math.max(0, Math.ceil((this.thinkingPauseUntil - Date.now()) / 1000));
+      if (remaining !== lastReported) {
+        lastReported = remaining;
+        this.callbacks.onThinkingPauseChange?.(remaining);
+      }
+      if (remaining <= 0) {
+        this.clearThinkingPause(false);
+        playToggleClick(true);
+      }
+    }, 250);
+
+    return true;
+  }
+
+  public cancelThinkingPause(): void {
+    const wasActive = this.thinkingPauseUntil > 0;
+    this.clearThinkingPause(true);
+    if (wasActive) {
+      playToggleClick(true);
+    }
+  }
+
+  private clearThinkingPause(emitZero: boolean): void {
+    if (this.thinkingPauseIntervalId) {
+      clearInterval(this.thinkingPauseIntervalId);
+      this.thinkingPauseIntervalId = null;
+    }
+    const wasActive = this.thinkingPauseUntil > 0;
+    this.thinkingPauseUntil = 0;
+    if (emitZero && wasActive) {
+      this.callbacks.onThinkingPauseChange?.(0);
+    }
+  }
+
+  public requestRepeatQuestion(): boolean {
+    if (this.isDestroyed || !this.activeSession || this.isReconnecting) return false;
+
+    if (this.playbackContext?.state === 'suspended') {
+      void this.playbackContext.resume().catch(() => {});
+    }
+    if (this.micContext?.state === 'suspended') {
+      void this.micContext.resume().catch(() => {});
+    }
+
+    if (this.scheduledSources.length > 0) {
+      return false;
+    }
+    if (this.isModelGenerating) {
+      if (Date.now() - this.lastModelActivityAt < 1500) {
+        return false;
+      }
+      this.isModelGenerating = false;
+      this.activeInteractionStatus = null;
+    }
+    if (this.isAwaitingPanelistResponse && Date.now() - this.lastTurnSignalSentAt < 1500) {
+      return false;
+    }
+
+    this.lastTurnSignalSentAt = Date.now();
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
+    this.clearFinishTurnWatchdog();
+    this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
+
+    // Discard any partial candidate noise/utterance without logging an answer
+    this.currentCandidateChunkText = '';
+    this.latestInterimCandidateText = '';
+    this.preRollPcmFrames = [];
+    this.consecutiveSpeechMs = 0;
+    this.hasTurnAudioStarted = false;
+    this.hasCandidateVoiceActivityInTurn = false;
+    this.pendingAutoContinuationReason = null;
+    this.consecutiveEmptyTurnRetries = 0;
+    this.consecutiveInterruptRecoveries = 0;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.responseWatchdogStage = 0;
+
+    playToggleClick(true);
+    this.isAwaitingPanelistResponse = true;
+    this.setStatus('speaking');
+    this.sendAudioStreamEndOnce();
+
+    this.sendClientTurnText(
+      '[SYSTEM: The candidate politely said "Pardon me, could you please repeat the question?" Restate your exact previous interview question clearly and concisely once. Do NOT change the question, do NOT advance your question quota, and do NOT call any handover or completion tool. Speak with an authentic Indian English accent.]'
+    );
+    this.armResponseWatchdog();
+    return true;
+  }
+
+  /**
+   * 60fps Frequency Bin Metering for Panelist Voice Spectrum Visualizers.
+   * Writes FFT magnitude bins [0..255] into `target` and returns true while playing.
+   */
+  public getPanelistFrequencyBins(target: Uint8Array<ArrayBuffer>): boolean {
+    if (this.isDestroyed || !this.analyserNode || this.scheduledSources.length === 0) {
+      target.fill(0);
+      return false;
+    }
+    this.analyserNode.getByteFrequencyData(target);
+    return true;
+  }
+
+  /**
+   * 60fps Candidate Audio Level Getter for Self-View Mic Indicator.
+   */
+  public getCandidateAudioLevel(): number {
+    return this.smoothedCandidateLevel;
+  }
+
+  /**
+   * Returns true while panelist audio buffers are actively scheduled/playing.
+   */
+  public isPanelistAudioPlaying(): boolean {
+    return this.scheduledSources.length > 0;
+  }
+
+  /**
+   * Hot-swaps the active microphone device during a live session without dropping the WebSocket.
+   */
+  public async switchMicDevice(deviceId: string): Promise<void> {
+    this.selectedMicDeviceId = deviceId || undefined;
+    if (!this.micContext || this.isDestroyed) return;
+    await this.attachMicStream(this.selectedMicDeviceId);
+    this.callbacks.onDeviceRecovered?.('Switched microphone input');
+  }
+
   // ==========================================
   // Audio Pipeline Setup & Processing
   // ==========================================
@@ -574,8 +925,12 @@ export class PanelBoardLiveController {
       throw new Error('Web Audio API is not supported in this browser environment.');
     }
 
-    // 1. Playback Context (24kHz native for Gemini Live Audio output)
-    this.playbackContext = new AudioContextClass({ sampleRate: 24000 });
+    // 1. Broadcast Playback Context + Vocal Compression Chain (24kHz preferred with hardware fallback)
+    try {
+      this.playbackContext = new AudioContextClass({ sampleRate: 24000 });
+    } catch {
+      this.playbackContext = new AudioContextClass();
+    }
     if (this.playbackContext.state === 'suspended') {
       try {
         await this.playbackContext.resume();
@@ -583,27 +938,29 @@ export class PanelBoardLiveController {
         console.warn('Playback AudioContext resume deferred:', err);
       }
     }
+
+    this.playbackGainNode = this.playbackContext.createGain();
+    this.playbackGainNode.gain.value = 1;
+
+    this.compressorNode = this.playbackContext.createDynamicsCompressor();
+    this.compressorNode.threshold.value = -18;
+    this.compressorNode.knee.value = 12;
+    this.compressorNode.ratio.value = 3;
+    this.compressorNode.attack.value = 0.005;
+    this.compressorNode.release.value = 0.12;
+
     this.analyserNode = this.playbackContext.createAnalyser();
     this.analyserNode.fftSize = 256;
-    this.analyserNode.smoothingTimeConstant = 0.3;
+    this.analyserNode.smoothingTimeConstant = 0.45;
+
+    this.playbackGainNode.connect(this.compressorNode);
+    this.compressorNode.connect(this.analyserNode);
     this.analyserNode.connect(this.playbackContext.destination);
 
-    // Start panelist RMS level monitoring loop
+    // Start panelist RMS level monitoring loop (for speaking hysteresis)
     this.startPanelistLevelMeter();
 
-    // 2. Microphone Capture
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        sampleRate: 16000,
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    this.micStream = stream;
-
-    // Mic Context
+    // 2. Mic Context & Capture Nodes
     this.micContext = new AudioContextClass();
     if (this.micContext.state === 'suspended') {
       try {
@@ -612,25 +969,185 @@ export class PanelBoardLiveController {
         console.warn('Mic AudioContext resume deferred:', err);
       }
     }
-    this.micSource = this.micContext.createMediaStreamSource(stream);
-
-    // ScriptProcessor to capture PCM frames
-    this.micProcessor = this.micContext.createScriptProcessor(4096, 1, 1);
 
     // Mute gain node to prevent mic loopback into candidate speakers
     this.micMuteGain = this.micContext.createGain();
     this.micMuteGain.gain.value = 0;
 
-    this.micProcessor.onaudioprocess = (event: AudioProcessingEvent) => {
-      this.handleMicAudioProcess(event);
-    };
+    // Prefer off-main-thread AudioWorkletNode (DSP + 16kHz resampling + PCM16 off main thread)
+    let workletConnected = false;
+    if (typeof AudioWorkletNode !== 'undefined' && this.micContext.audioWorklet) {
+      try {
+        await this.micContext.audioWorklet.addModule('/audio/pcm-capture-worklet.js');
+        if (this.isDestroyed || !this.micContext || !this.micMuteGain) {
+          return;
+        }
+        this.micWorkletNode = new AudioWorkletNode(
+          this.micContext,
+          'merit-pcm-capture-processor',
+          {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          }
+        );
+        this.micWorkletNode.port.onmessage = (event: MessageEvent) => {
+          const payload = event.data as {
+            pcm16?: ArrayBuffer;
+            rms?: number;
+            durationMs?: number;
+          } | null;
+          if (!payload?.pcm16) return;
+          this.processPreEncodedPcm16(
+            payload.pcm16,
+            typeof payload.rms === 'number' ? payload.rms : 0,
+            typeof payload.durationMs === 'number' ? payload.durationMs : 40
+          );
+        };
+        this.micWorkletNode.connect(this.micMuteGain);
+        this.micMuteGain.connect(this.micContext.destination);
+        workletConnected = true;
+      } catch (err) {
+        console.warn('AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
+        if (this.micWorkletNode) {
+          this.micWorkletNode.port.onmessage = null;
+          this.micWorkletNode.disconnect();
+          this.micWorkletNode = null;
+        }
+      }
+    }
 
-    this.micSource.connect(this.micProcessor);
-    this.micProcessor.connect(this.micMuteGain);
-    this.micMuteGain.connect(this.micContext.destination);
+    if (!workletConnected) {
+      this.micProcessor = this.micContext.createScriptProcessor(2048, 1, 1);
+      this.micProcessor.onaudioprocess = (event: AudioProcessingEvent) => {
+        const inputData = event.inputBuffer.getChannelData(0);
+        const rate = this.micContext?.sampleRate || 44100;
+        this.processMicSamples(inputData, rate);
+      };
+      this.micProcessor.connect(this.micMuteGain);
+      this.micMuteGain.connect(this.micContext.destination);
+    }
+
+    // 3. Acquire Microphone Stream & Watch for Unplug/Device Changes
+    await this.attachMicStream(this.selectedMicDeviceId);
+
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      this.handleDeviceChangeBound = () => {
+        if (this.isDestroyed || this.isIntentionallyClosing) return;
+        const activeTrack = this.micStream?.getAudioTracks()[0];
+        if (!activeTrack || activeTrack.readyState === 'ended') {
+          void this.recoverMicrophone();
+        }
+      };
+      navigator.mediaDevices.addEventListener('devicechange', this.handleDeviceChangeBound);
+    }
   }
 
-  private handleMicAudioProcess(event: AudioProcessingEvent): void {
+  private async attachMicStream(deviceId?: string): Promise<void> {
+    if (!this.micContext || this.isDestroyed) return;
+
+    const audioConstraints: MediaTrackConstraints = {
+      sampleRate: 16000,
+      channelCount: 1,
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      ...(deviceId ? { deviceId: { ideal: deviceId } } : {}),
+    };
+
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    if (this.isDestroyed || !this.micContext) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+    }
+    if (this.micSource) {
+      this.micSource.disconnect();
+      this.micSource = null;
+    }
+
+    this.micStream = stream;
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) {
+      audioTrack.onended = () => {
+        if (!this.isDestroyed && !this.isIntentionallyClosing) {
+          void this.recoverMicrophone();
+        }
+      };
+    }
+
+    this.micSource = this.micContext.createMediaStreamSource(stream);
+    if (this.micWorkletNode) {
+      this.micSource.connect(this.micWorkletNode);
+    } else if (this.micProcessor) {
+      this.micSource.connect(this.micProcessor);
+    }
+  }
+
+  private async recoverMicrophone(): Promise<void> {
+    if (this.isDestroyed || this.isIntentionallyClosing || this.isRecoveringMic || !this.micContext) {
+      return;
+    }
+    this.isRecoveringMic = true;
+    try {
+      await new Promise((r) => setTimeout(r, 250));
+      if (this.isDestroyed || !this.micContext) return;
+      try {
+        await this.attachMicStream(this.selectedMicDeviceId);
+      } catch {
+        // Selected device may have been unplugged; fall back to OS default microphone
+        this.selectedMicDeviceId = undefined;
+        await this.attachMicStream(undefined);
+      }
+      this.callbacks.onDeviceRecovered?.('Microphone reconnected automatically');
+    } catch (err) {
+      console.warn('Microphone auto-recovery failed:', err);
+      this.callbacks.onError?.(
+        new Error('Microphone disconnected. Please check your audio device and unmute.')
+      );
+    } finally {
+      this.isRecoveringMic = false;
+    }
+  }
+
+  private processPreEncodedPcm16(
+    pcm16Buffer: ArrayBuffer,
+    rms: number,
+    frameDurationMs: number
+  ): void {
+    this.handleCandidateFrame(rms, frameDurationMs, () => arrayBufferToBase64(pcm16Buffer));
+  }
+
+  private processMicSamples(inputData: Float32Array, inputSampleRate: number): void {
+    if (!inputData || inputData.length === 0) return;
+
+    let sum = 0;
+    for (let i = 0; i < inputData.length; i++) {
+      sum += inputData[i] * inputData[i];
+    }
+    const rms = Math.sqrt(sum / inputData.length);
+    const frameDurationMs = Math.max(10, (inputData.length / inputSampleRate) * 1000);
+
+    this.handleCandidateFrame(rms, frameDurationMs, () => {
+      const resampled16k = resampleTo16k(inputData, inputSampleRate);
+      const pcm16Buffer = floatTo16BitPCM(resampled16k);
+      return arrayBufferToBase64(pcm16Buffer);
+    });
+  }
+
+  private handleCandidateFrame(
+    rms: number,
+    frameDurationMs: number,
+    encodeBase64: () => string
+  ): void {
+    const isPttGated = this.micInputMode === 'ptt' && !this.isPttActive;
+    const isThinkingPaused = Date.now() < this.thinkingPauseUntil;
     const isGated =
       this.isDestroyed ||
       this.isMicMuted ||
@@ -639,10 +1156,15 @@ export class PanelBoardLiveController {
       this.isAwaitingPanelistResponse ||
       this.isModelGenerating ||
       this.scheduledSources.length > 0 ||
-      Date.now() - this.panelistPlaybackEndedAt < 400;
+      Date.now() - this.panelistPlaybackEndedAt < 650 ||
+      isPttGated ||
+      isThinkingPaused;
 
     if (isGated) {
-      if (this.hasStreamedCandidateAudioInTurn) {
+      this.wasMicGatedLastFrame = true;
+      this.preRollPcmFrames = [];
+      this.consecutiveSpeechMs = 0;
+      if (this.hasStreamedCandidateAudioInTurn && !isThinkingPaused) {
         this.sendAudioStreamEndOnce();
       }
       if (this.smoothedCandidateLevel !== 0) {
@@ -652,15 +1174,15 @@ export class PanelBoardLiveController {
       return;
     }
 
-    const inputData = event.inputBuffer.getChannelData(0);
-    if (!inputData || inputData.length === 0) return;
-
-    // Calculate RMS audio level for candidate with exponential smoothing and 100ms throttle
-    let sum = 0;
-    for (let i = 0; i < inputData.length; i++) {
-      sum += inputData[i] * inputData[i];
+    // Discard the first boundary frame right as the auto gate opens so stale buffered
+    // audio from playback/cooldown never leaks to Gemini (skip in active PTT so first syllable isn't dropped).
+    if (this.wasMicGatedLastFrame) {
+      this.wasMicGatedLastFrame = false;
+      if (!(this.micInputMode === 'ptt' && this.isPttActive)) {
+        return;
+      }
     }
-    const rms = Math.sqrt(sum / inputData.length);
+
     const candidateLevel = Math.min(1, rms * 4.5);
     this.smoothedCandidateLevel = this.smoothedCandidateLevel * 0.65 + candidateLevel * 0.35;
 
@@ -670,11 +1192,60 @@ export class PanelBoardLiveController {
       this.callbacks.onAudioLevel?.('candidate', this.smoothedCandidateLevel);
     }
 
-    // Resample to 16kHz mono and convert to 16-bit PCM little-endian
-    const inputSampleRate = this.micContext?.sampleRate || 44100;
-    const resampled16k = resampleTo16k(inputData, inputSampleRate);
-    const pcm16Buffer = floatTo16BitPCM(resampled16k);
-    const base64Audio = arrayBufferToBase64(pcm16Buffer);
+    const base64Audio = encodeBase64();
+
+    // Pre-speech noise gate (Auto mode only) with ~400ms pre-roll ring buffer so ambient
+    // room noise/clicks do not trigger false server VAD turns before the candidate speaks.
+    if (!this.hasTurnAudioStarted && this.micInputMode !== 'ptt') {
+      const maxPreRollFrames = Math.max(4, Math.min(12, Math.round(400 / frameDurationMs)));
+
+      this.preRollPcmFrames.push(base64Audio);
+      while (this.preRollPcmFrames.length > maxPreRollFrames) {
+        this.preRollPcmFrames.shift();
+      }
+
+      const softThreshold = Math.max(0.01, this.ambientNoiseFloorRms * 2.2);
+      const strongThreshold = Math.max(0.02, this.ambientNoiseFloorRms * 3.2);
+
+      if (rms >= strongThreshold) {
+        this.consecutiveSpeechMs = 150;
+      } else if (rms >= softThreshold) {
+        this.consecutiveSpeechMs += frameDurationMs;
+      } else {
+        this.consecutiveSpeechMs = 0;
+        if (rms < 0.025) {
+          this.ambientNoiseFloorRms = Math.min(
+            0.018,
+            Math.max(0.002, this.ambientNoiseFloorRms * 0.92 + rms * 0.08)
+          );
+        }
+        return;
+      }
+
+      if (this.consecutiveSpeechMs < 120) {
+        return;
+      }
+
+      this.hasTurnAudioStarted = true;
+      this.hasCandidateVoiceActivityInTurn = true;
+      const framesToFlush = this.preRollPcmFrames;
+      this.preRollPcmFrames = [];
+
+      try {
+        for (const frame of framesToFlush) {
+          this.activeSession?.sendRealtimeInput({
+            audio: {
+              data: frame,
+              mimeType: 'audio/pcm;rate=16000',
+            },
+          });
+        }
+        this.hasStreamedCandidateAudioInTurn = true;
+      } catch (err) {
+        console.warn('Could not flush pre-roll realtime audio chunks:', err);
+      }
+      return;
+    }
 
     try {
       this.activeSession?.sendRealtimeInput({
@@ -684,7 +1255,7 @@ export class PanelBoardLiveController {
         },
       });
       this.hasStreamedCandidateAudioInTurn = true;
-      if (rms > 0.035) {
+      if (rms > 0.012) {
         this.hasCandidateVoiceActivityInTurn = true;
       }
     } catch (err) {
@@ -723,7 +1294,7 @@ export class PanelBoardLiveController {
   }
 
   private queueAudioPlayback(base64Pcm: string): void {
-    if (!this.playbackContext || !this.analyserNode) return;
+    if (!this.playbackContext || !this.playbackGainNode) return;
 
     if (this.playbackContext.state === 'suspended') {
       this.playbackContext.resume().catch((err) => {
@@ -739,11 +1310,22 @@ export class PanelBoardLiveController {
 
     const source = this.playbackContext.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(this.analyserNode);
+    source.connect(this.playbackGainNode);
 
     const now = this.playbackContext.currentTime;
-    if (this.nextPlayTime < now) {
-      this.nextPlayTime = now + 0.02; // 20ms lead for gapless chaining
+    const gainParam = this.playbackGainNode.gain;
+
+    if (this.isFirstChunkOfTurn) {
+      const startAt = Math.max(now + this.jitterBufferLeadSec, this.nextPlayTime);
+      gainParam.cancelScheduledValues(now);
+      gainParam.setValueAtTime(0.0001, startAt);
+      gainParam.linearRampToValueAtTime(1.0, startAt + 0.008);
+      this.nextPlayTime = startAt;
+      this.isFirstChunkOfTurn = false;
+    } else if (this.nextPlayTime < now) {
+      // Mid-turn packet jitter underrun: adapt lead up to 180ms so remaining chunks stay smooth
+      this.jitterBufferLeadSec = Math.min(0.18, this.jitterBufferLeadSec + 0.03);
+      this.nextPlayTime = now + 0.04;
     }
 
     source.start(this.nextPlayTime);
@@ -775,23 +1357,48 @@ export class PanelBoardLiveController {
   }
 
   private stopPlaybackQueue(): void {
-    for (const source of this.scheduledSources) {
-      try {
-        source.stop();
-      } catch {}
+    if (this.scheduledSources.length > 0 && this.playbackContext && this.playbackGainNode) {
+      const now = this.playbackContext.currentTime;
+      const sourcesToStop = [...this.scheduledSources];
+      this.scheduledSources = [];
+
+      const gainParam = this.playbackGainNode.gain;
+      gainParam.cancelScheduledValues(now);
+      gainParam.setValueAtTime(Math.max(0.0001, gainParam.value), now);
+      gainParam.linearRampToValueAtTime(0.0001, now + 0.012);
+
+      for (const source of sourcesToStop) {
+        source.onended = null;
+        try {
+          source.stop(now + 0.014);
+        } catch {}
+      }
+      this.nextPlayTime = now + 0.016;
+    } else {
+      for (const source of this.scheduledSources) {
+        source.onended = null;
+        try {
+          source.stop();
+        } catch {}
+      }
+      this.scheduledSources = [];
+      if (this.playbackContext) {
+        this.nextPlayTime = this.playbackContext.currentTime;
+      }
     }
-    this.scheduledSources = [];
-    if (this.playbackContext) {
-      this.nextPlayTime = this.playbackContext.currentTime;
-    }
+
+    this.isFirstChunkOfTurn = true;
     this.smoothedPanelistLevel = 0;
     this.callbacks.onAudioLevel?.('panelist', 0);
   }
 
   private handleInterruption(userInitiated: boolean): void {
     this.stopPlaybackQueue();
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
 
     const partialPanelist = this.currentPanelistChunkText.trim();
     if (partialPanelist) {
@@ -811,9 +1418,16 @@ export class PanelBoardLiveController {
     this.activeInteractionStatus = null;
     this.isModelGenerating = false;
     this.isAwaitingPanelistResponse = false;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.responseWatchdogStage = 0;
     this.panelistPlaybackEndedAt = userInitiated ? 0 : Date.now();
     this.hasStreamedCandidateAudioInTurn = false;
     this.hasCandidateVoiceActivityInTurn = false;
+    this.hasTurnAudioStarted = false;
+    this.consecutiveSpeechMs = 0;
+    this.preRollPcmFrames = [];
+    this.wasMicGatedLastFrame = true;
     this.callbacks.onTranscriptUpdate?.([...this.transcript], undefined);
 
     if (!this.isDestroyed && this.status !== 'switching' && this.status !== 'completed') {
@@ -867,7 +1481,7 @@ export class PanelBoardLiveController {
 
   private async connectToSeat(
     seat: PanelSeatId,
-    options?: { resumeWithHandle?: boolean }
+    options?: { resumeWithHandle?: boolean; awaitingResponseAfterResume?: boolean }
   ): Promise<void> {
     this.activeSeat = seat;
     const panelist = PANELISTS_BY_SEAT[seat];
@@ -910,22 +1524,32 @@ export class PanelBoardLiveController {
 
     outerLoop: for (const model of candidateModels) {
       const supportsModern = this.supportsModernLiveFeatures(model);
-      const attempts: Array<{
+      const rawAttempts: Array<{
         includeRealtimeInputConfig: boolean;
         includeModernFeatures: boolean;
         useExtendedVoice: boolean;
         resumptionHandle?: string;
-      }> = [
-        {
-          includeRealtimeInputConfig: true,
-          includeModernFeatures: true,
-          useExtendedVoice: true,
-          resumptionHandle: supportsModern ? resumptionHandle : undefined,
-        },
-      ];
+      }> = [];
+
+      if (this.winningAttemptProfile && model === this.workingModel) {
+        rawAttempts.push({
+          ...this.winningAttemptProfile,
+          resumptionHandle:
+            supportsModern && this.winningAttemptProfile.includeModernFeatures
+              ? resumptionHandle
+              : undefined,
+        });
+      }
+
+      rawAttempts.push({
+        includeRealtimeInputConfig: true,
+        includeModernFeatures: true,
+        useExtendedVoice: true,
+        resumptionHandle: supportsModern ? resumptionHandle : undefined,
+      });
 
       if (hasCatalogVoice && supportsModern) {
-        attempts.push({
+        rawAttempts.push({
           includeRealtimeInputConfig: true,
           includeModernFeatures: true,
           useExtendedVoice: false,
@@ -933,10 +1557,26 @@ export class PanelBoardLiveController {
         });
       }
 
-      attempts.push({
+      if (supportsModern) {
+        rawAttempts.push({
+          includeRealtimeInputConfig: true,
+          includeModernFeatures: false,
+          useExtendedVoice: false,
+        });
+      }
+
+      rawAttempts.push({
         includeRealtimeInputConfig: false,
         includeModernFeatures: false,
         useExtendedVoice: false,
+      });
+
+      const seenAttempts = new Set<string>();
+      const attempts = rawAttempts.filter((a) => {
+        const key = `${a.includeRealtimeInputConfig}:${a.includeModernFeatures}:${a.useExtendedVoice}:${Boolean(a.resumptionHandle)}`;
+        if (seenAttempts.has(key)) return false;
+        seenAttempts.add(key);
+        return true;
       });
 
       for (const apiVersion of apiVersions) {
@@ -961,6 +1601,15 @@ export class PanelBoardLiveController {
             this.workingModel = model;
             this.activeApiVersion = apiVersion;
             this.aiClient = client;
+            this.hasServerNoInterruption = attempt.includeRealtimeInputConfig;
+            this.winningAttemptProfile = {
+              includeRealtimeInputConfig: attempt.includeRealtimeInputConfig,
+              includeModernFeatures: attempt.includeModernFeatures,
+              useExtendedVoice: attempt.useExtendedVoice,
+            };
+            console.info(
+              `[Live Seat ${seat}] Connected: model=${model}, apiVersion=${apiVersion}, voice=${connectedVoice.voiceName}, noInterruption=${this.hasServerNoInterruption}, modernFeatures=${attempt.includeModernFeatures}, resumed=${usedResumptionHandle}`
+            );
             break outerLoop;
           } catch (err) {
             lastError = err instanceof Error ? err : new Error(String(err));
@@ -999,9 +1648,18 @@ export class PanelBoardLiveController {
     this.isIntentionallyClosing = false;
     this.isReconnecting = false;
     this.reconnectAttempts = 0;
+    this.callbacks.onReconnectingChange?.({ active: false });
 
     if (usedResumptionHandle) {
-      this.enterListeningState();
+      if (options?.awaitingResponseAfterResume) {
+        this.isAwaitingPanelistResponse = true;
+        this.isModelGenerating = false;
+        this.setStatus('speaking');
+        this.sendCandidateFallbackOrContinuation('watchdog');
+        this.armResponseWatchdog();
+      } else {
+        this.enterListeningState();
+      }
     } else {
       this.setStatus('connected');
       // Send initial kickoff prompt to start or resume conversation for this seat
@@ -1018,6 +1676,11 @@ export class PanelBoardLiveController {
       includeModernFeatures: boolean;
       useExtendedVoice: boolean;
       resumptionHandle?: string;
+    },
+    routeControls?: {
+      active: boolean;
+      closedEarly: boolean;
+      bufferedMessages: LiveServerMessage[];
     }
   ): Promise<{ session: Session; voice: ResolvedPanelistVoice }> {
     const systemPrompt = buildPanelistSystemPrompt(
@@ -1139,10 +1802,12 @@ export class PanelBoardLiveController {
           startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
           endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
           prefixPaddingMs: 300,
-          silenceDurationMs: 1800,
+          silenceDurationMs: 2200,
         },
       };
     }
+
+    const isRouteActive = () => (routeControls ? routeControls.active : true);
 
     const session = await client.live.connect({
       model,
@@ -1152,9 +1817,17 @@ export class PanelBoardLiveController {
           // Wait until connect() resolves setupComplete before marking session active
         },
         onmessage: (msg: LiveServerMessage) => {
+          if (!isRouteActive()) {
+            routeControls?.bufferedMessages.push(msg);
+            return;
+          }
           this.handleLiveServerMessage(msg);
         },
         onerror: (err: unknown) => {
+          if (!isRouteActive()) {
+            console.warn(`Pre-warmed Live WebSocket warning on Seat ${seat}:`, err);
+            return;
+          }
           if (isEstablished && !this.isDestroyed) {
             console.warn(`Gemini Live WebSocket error on Seat ${seat}:`, err);
             this.callbacks.onError?.(
@@ -1168,6 +1841,12 @@ export class PanelBoardLiveController {
           }
         },
         onclose: (e?: CloseEvent) => {
+          if (!isRouteActive()) {
+            if (routeControls) {
+              routeControls.closedEarly = true;
+            }
+            return;
+          }
           if (!isEstablished && e?.reason) {
             console.warn(
               `Live WebSocket closed during setup on Seat ${seat} (model: ${model}, code: ${e.code}): ${e.reason}`
@@ -1207,7 +1886,12 @@ export class PanelBoardLiveController {
 
     this.isAwaitingPanelistResponse = true;
     this.isModelGenerating = false;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
     this.consecutiveShortFillerAutoNudges = 0;
+    this.consecutiveEmptyTurnRetries = 0;
+    this.consecutiveInterruptRecoveries = 0;
+    this.responseWatchdogStage = 0;
     this.pendingAutoContinuationReason = null;
     this.setStatus('speaking');
 
@@ -1233,6 +1917,10 @@ export class PanelBoardLiveController {
 
     // Process tool calls before turnComplete so handoff/completion state is known
     if (msg.toolCall?.functionCalls) {
+      this.clearFinishTurnWatchdog();
+      this.clearHybridVadFallbackTimer();
+      this.clearGenerationCompleteTimer();
+      this.lastModelActivityAt = Date.now();
       this.toolCalledInCurrentTurn = true;
       for (const call of msg.toolCall.functionCalls) {
         this.handleToolCall(call);
@@ -1249,6 +1937,10 @@ export class PanelBoardLiveController {
       if (content.modelTurn?.parts) {
         this.clearFinishTurnWatchdog();
         this.clearHybridVadFallbackTimer();
+        this.clearGenerationCompleteTimer();
+        this.ignoreNextEmptyTurnComplete = false;
+        this.lastModelActivityAt = Date.now();
+        this.responseWatchdogStage = 0;
         this.isModelGenerating = true;
         this.isAwaitingPanelistResponse = true;
         if (this.status !== 'speaking' && this.status !== 'switching') {
@@ -1260,6 +1952,7 @@ export class PanelBoardLiveController {
 
         for (const part of content.modelTurn.parts) {
           if (part.inlineData?.data) {
+            this.receivedAudioInCurrentModelTurn = true;
             this.queueAudioPlayback(part.inlineData.data);
           }
           // Fallback text if outputAudioTranscription is absent
@@ -1273,8 +1966,57 @@ export class PanelBoardLiveController {
         }
       }
 
-      // 2. Interruption Detection (only expected on legacy fallback models if NO_INTERRUPTION is unsupported)
+      // 2. Interruption Detection (recover smoothly on transient/self-interrupted signals)
       if (content.interrupted) {
+        const isSelfInterruption =
+          this.isAwaitingPanelistResponse && Date.now() - this.lastClientContentSentAt < 3500;
+
+        if (isSelfInterruption) {
+          this.stopPlaybackQueue();
+          this.clearGenerationCompleteTimer();
+          this.currentPanelistChunkText = '';
+          this.isModelGenerating = false;
+          this.receivedAudioInCurrentModelTurn = false;
+          this.activeInteractionStatus = null;
+          if (!content.turnComplete) {
+            this.ignoreNextEmptyTurnComplete = true;
+          }
+          this.isAwaitingPanelistResponse = true;
+          if (this.status !== 'speaking' && this.status !== 'switching') {
+            this.setStatus('speaking');
+          }
+          this.armResponseWatchdog();
+          return;
+        }
+
+        if (
+          this.consecutiveInterruptRecoveries < 2 &&
+          this.status !== 'switching' &&
+          this.status !== 'completed'
+        ) {
+          this.consecutiveInterruptRecoveries++;
+          console.warn(
+            `[Live Seat ${this.activeSeat}] Unexpected server interruption (noInterruption=${this.hasServerNoInterruption}, recovery #${this.consecutiveInterruptRecoveries}); keeping mic gated and resuming panelist.`
+          );
+          this.stopPlaybackQueue();
+          this.clearHybridVadFallbackTimer();
+          this.clearGenerationCompleteTimer();
+          this.currentPanelistChunkText = '';
+          this.isModelGenerating = false;
+          this.receivedAudioInCurrentModelTurn = false;
+          this.activeInteractionStatus = null;
+          if (!content.turnComplete) {
+            this.ignoreNextEmptyTurnComplete = true;
+          }
+          this.isAwaitingPanelistResponse = true;
+          this.setStatus('speaking');
+          this.sendClientTurnText(
+            '[SYSTEM: Your audio was briefly interrupted by background noise mid-sentence. Please smoothly state or finish your complete interview question for the candidate now without waiting.]'
+          );
+          this.armResponseWatchdog();
+          return;
+        }
+
         this.handleInterruption(false);
         return;
       }
@@ -1283,6 +2025,10 @@ export class PanelBoardLiveController {
       if (content.outputTranscription?.text) {
         this.clearFinishTurnWatchdog();
         this.clearHybridVadFallbackTimer();
+        this.clearGenerationCompleteTimer();
+        this.ignoreNextEmptyTurnComplete = false;
+        this.lastModelActivityAt = Date.now();
+        this.responseWatchdogStage = 0;
         this.isModelGenerating = true;
         this.isAwaitingPanelistResponse = true;
         if (this.status !== 'speaking' && this.status !== 'switching') {
@@ -1318,92 +2064,166 @@ export class PanelBoardLiveController {
         }
       }
 
-      // 5. Turn Complete: finalize utterances and coordinate turn state
-      const effectiveStatus = content.interactionStatus ?? this.activeInteractionStatus;
-      const isThinkingInProgress = effectiveStatus === InteractionStatus.IN_PROGRESS;
+      // 5. Proactive-Audio Waiting-For-Input Recovery
+      if (
+        content.waitingForInput &&
+        this.isAwaitingPanelistResponse &&
+        !this.isModelGenerating &&
+        !this.receivedAudioInCurrentModelTurn &&
+        this.scheduledSources.length === 0
+      ) {
+        if (this.consecutiveEmptyTurnRetries < 2) {
+          this.consecutiveEmptyTurnRetries++;
+          this.clearHybridVadFallbackTimer();
+          this.sendCandidateFallbackOrContinuation('waiting-for-input');
+          this.armResponseWatchdog();
+        }
+      }
+
+      // 6. Generation Complete Fallback (if turnComplete is delayed after generation ends)
+      if (content.generationComplete && !content.turnComplete) {
+        this.clearGenerationCompleteTimer();
+        this.generationCompleteTimer = setTimeout(() => {
+          this.generationCompleteTimer = null;
+          if (this.isDestroyed || this.scheduledSources.length > 0) return;
+          if (this.isModelGenerating || this.isAwaitingPanelistResponse) {
+            this.finalizeCompletedModelTurn();
+          }
+        }, 1800);
+      }
+
+      // 7. Turn Complete: finalize utterances and coordinate turn state
+      if (
+        this.ignoreNextEmptyTurnComplete &&
+        (content.turnComplete || content.interactionStatus === InteractionStatus.IDLE) &&
+        !this.receivedAudioInCurrentModelTurn &&
+        !this.currentPanelistChunkText.trim() &&
+        !this.toolCalledInCurrentTurn
+      ) {
+        this.ignoreNextEmptyTurnComplete = false;
+        return;
+      }
+
+      const isThinkingInProgress = content.interactionStatus === InteractionStatus.IN_PROGRESS;
 
       if (content.turnComplete && isThinkingInProgress) {
         // Background reasoning / async tool call still running; wait for final IDLE turn
+        this.activeInteractionStatus = InteractionStatus.IN_PROGRESS;
         this.isModelGenerating = false;
         this.isAwaitingPanelistResponse = true;
+        this.armResponseWatchdog(8000);
         return;
       }
 
       if (
         content.turnComplete ||
-        (!isThinkingInProgress &&
-          content.interactionStatus === InteractionStatus.IDLE &&
+        (content.interactionStatus === InteractionStatus.IDLE &&
           this.isAwaitingPanelistResponse &&
           !this.isModelGenerating)
       ) {
-        this.activeInteractionStatus = null;
-        this.isModelGenerating = false;
-        this.clearFinishTurnWatchdog();
-        this.clearHybridVadFallbackTimer();
-
-        // Finalize candidate speech if pending
-        this.flushCandidateTranscript();
-
-        let lastNonSystemBeforePanelist: TranscriptEntry | undefined;
-        for (let i = this.transcript.length - 1; i >= 0; i--) {
-          if (this.transcript[i].speaker !== 'system') {
-            lastNonSystemBeforePanelist = this.transcript[i];
-            break;
-          }
-        }
-
-        const completedPanelistText = this.currentPanelistChunkText.trim();
-        if (completedPanelistText) {
-          const panelist = PANELISTS_BY_SEAT[this.activeSeat];
-          this.addTranscriptEntry({
-            speaker: 'panelist',
-            seat: this.activeSeat,
-            speakerName: panelist.name,
-            text: completedPanelistText,
-          });
-          this.currentPanelistChunkText = '';
-        }
-
-        const answersCount = this.getCandidateAnswersCountForActiveSeat();
-        const quota = this.getQuestionQuota();
-        if (
-          answersCount >= quota &&
-          lastNonSystemBeforePanelist?.speaker === 'candidate' &&
-          this.pendingHandoffSeat === null &&
-          this.pendingInterviewComplete === null
-        ) {
-          if (this.activeSeat < 4) {
-            this.scheduleHandoff((this.activeSeat + 1) as PanelSeatId);
-          } else {
-            this.scheduleInterviewCompletion(
-              completedPanelistText || 'Interview board concluded.'
-            );
-          }
-        }
-
-        const isPendingTransition =
-          this.pendingHandoffSeat !== null || this.pendingInterviewComplete !== null;
-
-        if (
-          !isPendingTransition &&
-          !this.toolCalledInCurrentTurn &&
-          this.isFillerOnlyTurn(completedPanelistText) &&
-          this.consecutiveShortFillerAutoNudges < 2
-        ) {
-          this.consecutiveShortFillerAutoNudges++;
-          this.pendingAutoContinuationReason = 'auto-filler';
-          this.isAwaitingPanelistResponse = true;
-        } else {
-          this.consecutiveShortFillerAutoNudges = 0;
-          this.pendingAutoContinuationReason = null;
-        }
-
-        this.toolCalledInCurrentTurn = false;
-
-        if (this.scheduledSources.length === 0) {
-          this.onPanelistTurnPlaybackFinished();
-        }
+        this.finalizeCompletedModelTurn();
       }
+    }
+  }
+
+  private finalizeCompletedModelTurn(): void {
+    this.activeInteractionStatus = null;
+    this.isModelGenerating = false;
+    this.isFirstChunkOfTurn = true;
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
+    this.clearFinishTurnWatchdog();
+    this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
+
+    // Finalize candidate speech if pending
+    this.flushCandidateTranscript();
+
+    let lastNonSystemBeforePanelist: TranscriptEntry | undefined;
+    for (let i = this.transcript.length - 1; i >= 0; i--) {
+      if (this.transcript[i].speaker !== 'system') {
+        lastNonSystemBeforePanelist = this.transcript[i];
+        break;
+      }
+    }
+
+    const hadAudio = this.receivedAudioInCurrentModelTurn;
+    this.receivedAudioInCurrentModelTurn = false;
+
+    const completedPanelistText = this.currentPanelistChunkText.trim();
+    if (completedPanelistText) {
+      const panelist = PANELISTS_BY_SEAT[this.activeSeat];
+      this.addTranscriptEntry({
+        speaker: 'panelist',
+        seat: this.activeSeat,
+        speakerName: panelist.name,
+        text: completedPanelistText,
+      });
+      this.currentPanelistChunkText = '';
+    }
+
+    // Recover from empty silent turn (e.g. proactive audio suppressed response)
+    if (
+      !hadAudio &&
+      !completedPanelistText &&
+      !this.toolCalledInCurrentTurn &&
+      this.pendingHandoffSeat === null &&
+      this.pendingInterviewComplete === null
+    ) {
+      if (this.isAwaitingPanelistResponse && this.consecutiveEmptyTurnRetries < 2) {
+        this.consecutiveEmptyTurnRetries++;
+        this.sendCandidateFallbackOrContinuation('empty-turn');
+        this.armResponseWatchdog();
+        return;
+      }
+    }
+
+    const answersCount = this.getCandidateAnswersCountForActiveSeat();
+    const quota = this.getQuestionQuota();
+    if (
+      answersCount >= quota &&
+      lastNonSystemBeforePanelist?.speaker === 'candidate' &&
+      this.pendingHandoffSeat === null &&
+      this.pendingInterviewComplete === null
+    ) {
+      if (this.activeSeat < 4) {
+        this.scheduleHandoff((this.activeSeat + 1) as PanelSeatId);
+      } else {
+        this.scheduleInterviewCompletion(
+          completedPanelistText || 'Interview board concluded.'
+        );
+      }
+    }
+
+    const isPendingTransition =
+      this.pendingHandoffSeat !== null || this.pendingInterviewComplete !== null;
+
+    if (
+      !isPendingTransition &&
+      !this.toolCalledInCurrentTurn &&
+      completedPanelistText.length > 0 &&
+      this.isFillerOnlyTurn(completedPanelistText) &&
+      this.consecutiveShortFillerAutoNudges < 2
+    ) {
+      this.consecutiveShortFillerAutoNudges++;
+      this.pendingAutoContinuationReason = 'auto-filler';
+      this.isAwaitingPanelistResponse = true;
+    } else {
+      this.consecutiveShortFillerAutoNudges = 0;
+      this.pendingAutoContinuationReason = null;
+    }
+
+    if (hadAudio || completedPanelistText) {
+      this.consecutiveInterruptRecoveries = 0;
+      this.consecutiveEmptyTurnRetries = 0;
+      this.lastCandidateTurnText = '';
+      this.responseWatchdogStage = 0;
+    }
+
+    this.toolCalledInCurrentTurn = false;
+
+    if (this.scheduledSources.length === 0) {
+      this.onPanelistTurnPlaybackFinished();
     }
   }
 
@@ -1563,9 +2383,20 @@ export class PanelBoardLiveController {
     this.isModelGenerating = false;
     this.toolCalledInCurrentTurn = false;
     this.activeInteractionStatus = null;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.consecutiveInterruptRecoveries = 0;
+    this.consecutiveEmptyTurnRetries = 0;
+    this.responseWatchdogStage = 0;
     this.panelistPlaybackEndedAt = Date.now();
     this.hasStreamedCandidateAudioInTurn = false;
     this.hasCandidateVoiceActivityInTurn = false;
+    this.hasTurnAudioStarted = false;
+    this.isPttActive = false;
+    this.isFirstChunkOfTurn = true;
+    this.consecutiveSpeechMs = 0;
+    this.preRollPcmFrames = [];
+    this.wasMicGatedLastFrame = true;
 
     if (
       this.pendingGoAwayReconnect &&
@@ -1592,8 +2423,15 @@ export class PanelBoardLiveController {
     if (this.isDestroyed || this.isReconnecting) return;
 
     this.isReconnecting = true;
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
+    this.callbacks.onReconnectingChange?.({
+      active: true,
+      message: `Refreshing connection to ${PANELISTS_BY_SEAT[seat].name}...`,
+    });
 
     if (this.activeSession) {
       this.isIntentionallyClosing = true;
@@ -1607,6 +2445,7 @@ export class PanelBoardLiveController {
       await this.connectToSeat(seat, { resumeWithHandle: true });
     } catch (err) {
       this.isReconnecting = false;
+      this.callbacks.onReconnectingChange?.({ active: false });
       console.warn('Seamless GoAway resumption failed, reporting error:', err);
       this.setStatus('error');
       this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
@@ -1630,8 +2469,8 @@ export class PanelBoardLiveController {
     return words.length <= 3;
   }
 
-  private requestPanelistContinuation(reason: 'auto-filler' | 'manual-nudge' | 'watchdog'): void {
-    if (this.isDestroyed || !this.activeSession) return;
+  private requestPanelistContinuation(reason: 'auto-filler' | 'manual-nudge' | 'watchdog'): boolean {
+    if (this.isDestroyed || !this.activeSession) return false;
 
     this.isAwaitingPanelistResponse = true;
     if (this.status !== 'speaking' && this.status !== 'switching') {
@@ -1648,7 +2487,24 @@ export class PanelBoardLiveController {
         ? this.appendQuotaCompleteHintIfReady(basePromptText)
         : basePromptText;
 
-    this.sendClientTurnText(promptText);
+    return this.sendClientTurnText(promptText);
+  }
+
+  private sendCandidateFallbackOrContinuation(
+    reason: 'empty-turn' | 'waiting-for-input' | 'watchdog'
+  ): boolean {
+    if (this.lastCandidateTurnText) {
+      const basePromptText = `[Candidate finished answering: "${this.lastCandidateTurnText}"]`;
+      return this.sendClientTurnText(this.appendQuotaCompleteHintIfReady(basePromptText));
+    }
+    if (reason === 'watchdog') {
+      return this.sendClientTurnText(
+        this.appendQuotaCompleteHintIfReady(
+          '[SYSTEM: The candidate is waiting. Please respond and state your next interview question clearly now.]'
+        )
+      );
+    }
+    return this.requestPanelistContinuation('manual-nudge');
   }
 
   private getQuestionQuota(): number {
@@ -1679,7 +2535,7 @@ export class PanelBoardLiveController {
     return `${text}\n[SYSTEM: The candidate has now answered all ${quota} of your questions for Seat ${this.activeSeat}. Give a brief 1-sentence closing remark (do NOT ask any new question) and call complete_interview.]`;
   }
 
-  private armResponseWatchdog(): void {
+  private armResponseWatchdog(delayMs = 4500): void {
     this.clearFinishTurnWatchdog();
     this.finishTurnWatchdogTimer = setTimeout(() => {
       this.finishTurnWatchdogTimer = null;
@@ -1690,25 +2546,40 @@ export class PanelBoardLiveController {
         return;
       }
 
-      if (
-        !this.isModelGenerating &&
+      const isStalledSilent =
+        !this.receivedAudioInCurrentModelTurn &&
         this.scheduledSources.length === 0 &&
-        !this.currentPanelistChunkText.trim()
-      ) {
-        console.log('Watchdog: Panelist silent after prompt, sending recovery nudge.');
-        const sent = this.sendClientTurnText(
-          '[SYSTEM: The candidate is waiting. Please respond and state your next interview question clearly now.]'
-        );
+        !this.currentPanelistChunkText.trim() &&
+        (!this.isModelGenerating || Date.now() - this.lastModelActivityAt >= 3500);
+
+      if (!isStalledSilent) {
+        return;
+      }
+
+      if (this.responseWatchdogStage === 0) {
+        console.log('Watchdog (Stage 1): Panelist silent after prompt, sending recovery nudge.');
+        this.isModelGenerating = false;
+        this.activeInteractionStatus = null;
+        this.responseWatchdogStage = 1;
+        const sent = this.sendCandidateFallbackOrContinuation('watchdog');
         if (!sent) {
           void this.handleUnexpectedDisconnect(this.activeSeat);
+        } else {
+          this.armResponseWatchdog(5000);
         }
+      } else {
+        console.warn('Watchdog (Stage 2): Panelist remained unresponsive after nudge, reconnecting Live session.');
+        this.responseWatchdogStage = 0;
+        void this.handleUnexpectedDisconnect(this.activeSeat);
       }
-    }, 4500);
+    }, delayMs);
   }
 
   private sendClientTurnText(text: string): boolean {
     if (!this.activeSession || this.isDestroyed) return false;
-    this.lastTurnSignalSentAt = Date.now();
+    const now = Date.now();
+    this.lastTurnSignalSentAt = now;
+    this.lastClientContentSentAt = now;
 
     try {
       this.activeSession.sendClientContent({
@@ -1757,11 +2628,17 @@ export class PanelBoardLiveController {
       return;
     }
 
+    const wasAwaitingResponse = this.isAwaitingPanelistResponse || this.isModelGenerating;
+
     this.isReconnecting = true;
     this.reconnectAttempts++;
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
     this.clearPendingHandoffTimer();
+    this.discardPrewarmedSeat();
     this.stopPlaybackQueue();
 
     this.flushCandidateTranscript();
@@ -1770,19 +2647,107 @@ export class PanelBoardLiveController {
     this.activeSession = null;
     this.activeInteractionStatus = null;
     this.isModelGenerating = false;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.responseWatchdogStage = 0;
     this.isAwaitingPanelistResponse = true;
     this.setStatus('connecting');
+    this.callbacks.onReconnectingChange?.({
+      active: true,
+      message: `Reconnecting to ${PANELISTS_BY_SEAT[seat].name} — your progress is saved...`,
+    });
 
     try {
       await this.connectToSeat(seat, {
         resumeWithHandle: Boolean(this.seatResumptionHandles.get(seat)),
+        awaitingResponseAfterResume: wasAwaitingResponse,
       });
     } catch (err) {
       this.isReconnecting = false;
       this.isAwaitingPanelistResponse = false;
+      this.callbacks.onReconnectingChange?.({ active: false });
       this.setStatus('error');
       this.callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
     }
+  }
+
+  private prewarmNextSeat(targetSeat: PanelSeatId): void {
+    if (
+      this.isDestroyed ||
+      this.profile.drillSeat ||
+      targetSeat === this.activeSeat ||
+      this.prewarmedSeat?.seat === targetSeat
+    ) {
+      return;
+    }
+
+    this.discardPrewarmedSeat();
+
+    const model = this.customModel || this.workingModel;
+    const apiVersion = this.apiKey.startsWith('auth_tokens/')
+      ? 'v1alpha'
+      : this.activeApiVersion;
+    const supportsModern = this.supportsModernLiveFeatures(model);
+    const attempt = this.winningAttemptProfile
+      ? { ...this.winningAttemptProfile }
+      : {
+          includeRealtimeInputConfig: true,
+          includeModernFeatures: supportsModern,
+          useExtendedVoice: supportsModern,
+        };
+
+    const routeControls = {
+      active: false,
+      closedEarly: false,
+      bufferedMessages: [] as LiveServerMessage[],
+    };
+
+    const client = new GoogleGenAI({
+      apiKey: this.apiKey,
+      httpOptions: { apiVersion },
+    });
+
+    const promise = this.openLiveSession(client, model, targetSeat, attempt, routeControls)
+      .then((opened) => {
+        if (this.isDestroyed || routeControls.closedEarly || this.prewarmedSeat?.seat !== targetSeat) {
+          try {
+            opened.session.close();
+          } catch {}
+          return null;
+        }
+        return {
+          session: opened.session,
+          voice: opened.voice,
+          model,
+          apiVersion,
+          client,
+          attempt,
+        };
+      })
+      .catch((err) => {
+        console.warn(`[Live Seat ${targetSeat}] Background pre-warm skipped:`, err);
+        return null;
+      });
+
+    this.prewarmedSeat = {
+      seat: targetSeat,
+      routeControls,
+      promise,
+    };
+  }
+
+  private discardPrewarmedSeat(): void {
+    const warm = this.prewarmedSeat;
+    if (!warm) return;
+    this.prewarmedSeat = null;
+    warm.routeControls.closedEarly = true;
+    void warm.promise.then((opened) => {
+      if (opened?.session) {
+        try {
+          opened.session.close();
+        } catch {}
+      }
+    });
   }
 
   private refreshPendingHandoffTimer(kind: 'handoff' | 'complete'): void {
@@ -1809,17 +2774,32 @@ export class PanelBoardLiveController {
     if (targetSeat === this.activeSeat) return;
 
     this.pendingHandoffSeat = targetSeat;
+    this.prewarmNextSeat(targetSeat);
     this.refreshPendingHandoffTimer('handoff');
   }
 
   private async performHandoff(targetSeat: PanelSeatId): Promise<void> {
     if (this.isDestroyed) return;
 
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
     this.clearPendingHandoffTimer();
     this.pendingAutoContinuationReason = null;
     this.consecutiveShortFillerAutoNudges = 0;
+    this.consecutiveEmptyTurnRetries = 0;
+    this.consecutiveInterruptRecoveries = 0;
+    this.receivedAudioInCurrentModelTurn = false;
+    this.ignoreNextEmptyTurnComplete = false;
+    this.isFirstChunkOfTurn = true;
+    this.responseWatchdogStage = 0;
+    this.lastCandidateTurnText = '';
+    this.hasTurnAudioStarted = false;
+    this.consecutiveSpeechMs = 0;
+    this.preRollPcmFrames = [];
+    this.wasMicGatedLastFrame = true;
     this.pendingGoAwayReconnect = false;
     this.activeInteractionStatus = null;
     this.seatResumptionHandles.delete(this.activeSeat);
@@ -1849,6 +2829,50 @@ export class PanelBoardLiveController {
       this.activeSession = null;
     }
 
+    // Promote pre-warmed session if ready for zero-dead-air handoff, else connect normally
+    const warm = this.prewarmedSeat?.seat === targetSeat ? this.prewarmedSeat : null;
+    if (warm) {
+      this.prewarmedSeat = null;
+      try {
+        const opened = await warm.promise;
+        if (opened && !warm.routeControls.closedEarly && !this.isDestroyed) {
+          this.activeSeat = targetSeat;
+          this.activeSession = opened.session;
+          this.activeVoiceBySeat.set(targetSeat, opened.voice);
+          this.workingModel = opened.model;
+          this.activeApiVersion = opened.apiVersion;
+          this.aiClient = opened.client;
+          this.hasServerNoInterruption = opened.attempt.includeRealtimeInputConfig;
+          this.winningAttemptProfile = opened.attempt;
+          this.isIntentionallyClosing = false;
+          this.isReconnecting = false;
+          this.reconnectAttempts = 0;
+          warm.routeControls.active = true;
+
+          this.callbacks.onActiveSeatChange?.(targetSeat, nextPanelist);
+          this.callbacks.onSessionInfoChange?.({
+            model: this.workingModel,
+            seat: targetSeat,
+            voice: opened.voice,
+          });
+
+          for (const bufferedMsg of warm.routeControls.bufferedMessages) {
+            this.handleLiveServerMessage(bufferedMsg);
+          }
+          warm.routeControls.bufferedMessages = [];
+
+          console.info(`[Live Seat ${targetSeat}] Promoted pre-warmed session (0ms handoff).`);
+          this.setStatus('connected');
+          this.sendKickstartPrompt(targetSeat, nextPanelist, false);
+          return;
+        }
+      } catch (err) {
+        console.warn(`[Live Seat ${targetSeat}] Pre-warm promotion failed, connecting directly:`, err);
+      }
+    } else {
+      this.discardPrewarmedSeat();
+    }
+
     // Connect to the new panelist seat
     try {
       await this.connectToSeat(targetSeat);
@@ -1867,8 +2891,12 @@ export class PanelBoardLiveController {
   private handleInterviewFinalized(summary: string): void {
     if (this.isDestroyed) return;
 
+    this.isPttActive = false;
+    this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
     this.clearHybridVadFallbackTimer();
+    this.clearGenerationCompleteTimer();
+    this.discardPrewarmedSeat();
     this.flushCandidateTranscript();
     this.flushPanelistTranscript();
 
@@ -1922,6 +2950,13 @@ export class PanelBoardLiveController {
     if (this.hybridVadFallbackTimer) {
       clearTimeout(this.hybridVadFallbackTimer);
       this.hybridVadFallbackTimer = null;
+    }
+  }
+
+  private clearGenerationCompleteTimer(): void {
+    if (this.generationCompleteTimer) {
+      clearTimeout(this.generationCompleteTimer);
+      this.generationCompleteTimer = null;
     }
   }
 

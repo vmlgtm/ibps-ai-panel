@@ -91,6 +91,71 @@ export function getQuestionQuotaForProfile(profile: CandidateProfile): number {
   return profile.sessionMode === 'quick' ? 2 : 3;
 }
 
+function truncateLedgerText(text: string, maxChars: number): string {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxChars) return normalized;
+  return normalized.slice(0, maxChars - 1).trimEnd() + '…';
+}
+
+/**
+ * Builds a compact cross-seat Board Ledger summarizing earlier seats' Q&A so
+ * incoming panelists (Seats 2–4) can naturally callback and cross-examine what
+ * the candidate claimed earlier without repeating questions.
+ */
+function buildBoardLedger(
+  transcriptSoFar: TranscriptEntry[],
+  currentSeat: PanelSeatId
+): string {
+  const rows: string[] = [];
+  let activeQSeat: PanelSeatId | undefined;
+  let activeQSpeaker = '';
+  let activeQText = '';
+  let activeAnswers: string[] = [];
+
+  const flushExchange = () => {
+    if (!activeQText || !activeQSeat || activeQSeat === currentSeat) {
+      activeQSeat = undefined;
+      activeQSpeaker = '';
+      activeQText = '';
+      activeAnswers = [];
+      return;
+    }
+    const answerJoined = activeAnswers.join(' ').trim();
+    if (answerJoined) {
+      rows.push(
+        `- [Seat ${activeQSeat} · ${activeQSpeaker}] Asked: "${truncateLedgerText(activeQText, 140)}" → Candidate: "${truncateLedgerText(answerJoined, 200)}"`
+      );
+    }
+    activeQSeat = undefined;
+    activeQSpeaker = '';
+    activeQText = '';
+    activeAnswers = [];
+  };
+
+  for (const entry of transcriptSoFar) {
+    if (entry.speaker === 'system') {
+      flushExchange();
+      continue;
+    }
+    if (entry.speaker === 'panelist') {
+      if (activeAnswers.length > 0 || (activeQSeat && activeQSeat !== entry.seat)) {
+        flushExchange();
+      }
+      activeQSeat = entry.seat;
+      activeQSpeaker = entry.speakerName;
+      activeQText = activeQText ? `${activeQText} ${entry.text}`.trim() : entry.text.trim();
+    } else if (entry.speaker === 'candidate' && activeQText) {
+      activeAnswers.push(entry.text.trim());
+    }
+  }
+  flushExchange();
+
+  if (rows.length === 0) return '';
+  return `\n### BOARD LEDGER (EARLIER SEATS' Q&A YOU OBSERVED — USE FOR NATURAL CROSS-EXAMINATION & CALLBACKS; DO NOT REPEAT THESE QUESTIONS):\n${rows
+    .slice(-9)
+    .join('\n')}\n`;
+}
+
 /**
  * Builds a hyper-realistic, role-specific system prompt for the specified interview board member.
  */
@@ -176,9 +241,10 @@ export function buildPanelistSystemPrompt(
     ? `\n### FOCUSED SINGLE-SEAT DRILL MODE (1-ON-1 PRACTICE):\n- This is a focused 1-on-1 practice drill exclusively with you (${panelist.name}, Seat ${seat}).\n- Do NOT pass the mic to another panelist or reference handing over to another seat. Conduct all ${questionQuota} questions yourself and conclude with \`complete_interview\` when finished.\n`
     : '';
 
-  // Summarize prior transcript context for continuity
+  // Summarize prior seats' Q&A into Board Ledger + keep immediate recent turns for continuity
+  const boardLedgerBlock = isDrillMode ? '' : buildBoardLedger(transcriptSoFar, seat);
   const priorTurns = transcriptSoFar
-    .slice(-10)
+    .slice(-6)
     .map((t) => `${t.speakerName} (${t.speaker}): ${t.text}`)
     .join('\n');
 
@@ -259,6 +325,6 @@ ${
     : `   - ONLY AFTER the candidate has finished answering all ${questionQuota} questions, speak a brief 1-sentence acknowledgment and handover (containing NO questions for the candidate, e.g., "Thank you. Shri ${nextPanelist?.name.split(' ').slice(-1)[0]}, please take over.") and invoke the \`hand_over_to_next_panelist\` tool with { nextSeat: ${nextPanelist?.seat} }.`
 }
 
-${priorTurns ? `### RECENT CONVERSATION CONTEXT:\n${priorTurns}\n` : '### CONVERSATION START: Begin the interview session now.'}
+${boardLedgerBlock}${priorTurns ? `### RECENT CONVERSATION CONTEXT:\n${priorTurns}\n` : '### CONVERSATION START: Begin the interview session now.'}
 `;
 }

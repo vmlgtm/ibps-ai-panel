@@ -8,7 +8,6 @@ import {
   PanelistVoiceMap,
   PanelSeatId,
   PreInterviewDossier,
-  ResolvedPanelistVoice,
   TranscriptEntry,
 } from '@/lib/types';
 import {
@@ -23,9 +22,14 @@ import {
 } from '@/lib/rbi-factsheet';
 import {
   LiveSessionStatus,
+  MicInputMode,
   PanelBoardLiveController,
 } from '@/lib/gemini-live-client';
-import { isUiSoundMuted, setUiSoundMuted } from '@/lib/ui-sound';
+import {
+  isUiSoundMuted,
+  playSpeakerTestChime,
+  setUiSoundMuted,
+} from '@/lib/ui-sound';
 import { PanelistCard } from '@/components/PanelistCard';
 import { WebcamMirror } from '@/components/WebcamMirror';
 import {
@@ -35,7 +39,6 @@ import {
   VideoOff,
   Subtitles,
   Hand,
-  SkipForward,
   PhoneOff,
   Play,
   MessageSquare,
@@ -51,6 +54,9 @@ import {
   EyeOff,
   Volume2,
   VolumeX,
+  RotateCcw,
+  PauseCircle,
+  Radio,
 } from 'lucide-react';
 
 const GREENROOM_TIPS = [
@@ -78,13 +84,6 @@ const DEFAULT_DOSSIER: PreInterviewDossier = {
   rbiQuickRef: RBI_FACTSHEET_SUMMARY,
 };
 
-const DEMO_RESPONSES: Record<PanelSeatId, string> = {
-  1: 'Thank you, respected Chairman Sir. Having completed my graduation, I am eager to join public sector banking because it combines nationwide career leadership with direct grassroots financial inclusion. My academic training in structured problem solving makes me well suited for probationary officer responsibilities.',
-  2: 'Sir, the Reserve Bank of India currently maintains the Policy Repo Rate at 6.50%, the Standing Deposit Facility (SDF) at 6.25%, and the Cash Reserve Ratio at 4.50%. When the repo rate is adjusted, it transmits through bank MCLR and EBLR benchmarks, balancing growth with inflation moderation. Regarding NPAs, accounts overdue past 90 days enter sub-standard categorization.',
-  3: 'Respected Professor, my academic degree gives me deep appreciation for quantitative modeling and operational efficiency. In banking, these principles directly apply to core reconciliation, risk scoring, and credit appraisal. Furthermore, rural capex investments have a 2.5x multiplier on priority sector credit off-take.',
-  4: 'Sir, agar branch mein koi kisan bhai ya senior citizen pareshaan aate hain, pehle main unhe aadar se baithaunga aur unki baat dhyan se sununga. KCC subsidy ya DBT issue ko priority par resolve karna aur regional bhasha mein connect karna hi ek sacche bank officer ka kartavya hai.',
-};
-
 export default function BoardroomPage() {
   const router = useRouter();
 
@@ -97,19 +96,17 @@ export default function BoardroomPage() {
   const controllerRef = useRef<PanelBoardLiveController | null>(null);
   const [status, setStatus] = useState<LiveSessionStatus>('idle');
   const [activeSeat, setActiveSeat] = useState<PanelSeatId>(1);
-  const [activeSessionInfo, setActiveSessionInfo] = useState<{
-    model: string;
-    seat: PanelSeatId;
-    voice: ResolvedPanelistVoice;
-  } | null>(null);
   const [panelistSpeaking, setPanelistSpeaking] = useState<boolean>(false);
   const panelistSpeakingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [panelistAudioLevel, setPanelistAudioLevel] = useState<number>(0);
-  const [candidateAudioLevel, setCandidateAudioLevel] = useState<number>(0);
   const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
   const [isCameraOn, setIsCameraOn] = useState<boolean>(true);
   const [showCaptions, setShowCaptions] = useState<boolean>(true);
   const [layoutMode, setLayoutMode] = useState<'spotlight' | 'grid'>('spotlight');
+  const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>('');
+  const [reconnectingMessage, setReconnectingMessage] = useState<string | null>(null);
+  const [deviceNotice, setDeviceNotice] = useState<string | null>(null);
+  const deviceNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Drawer state: null, 'chat', or 'dossier'
   const [activeDrawer, setActiveDrawer] = useState<'chat' | 'dossier' | null>(null);
@@ -159,6 +156,14 @@ export default function BoardroomPage() {
   const micTestRafRef = useRef<number | null>(null);
 
   const [doneSpeakingFlash, setDoneSpeakingFlash] = useState<boolean>(false);
+  const doneSpeakingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [repeatFlash, setRepeatFlash] = useState<boolean>(false);
+  const repeatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [micInputMode, setMicInputMode] = useState<MicInputMode>('auto');
+  const [isPttActive, setIsPttActive] = useState<boolean>(false);
+  const [thinkingPauseSeconds, setThinkingPauseSeconds] = useState<number>(0);
+  const [answerSeconds, setAnswerSeconds] = useState<number>(0);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
   const [handoffBanner, setHandoffBanner] = useState<{
     fromName: string;
     toName: string;
@@ -184,6 +189,22 @@ export default function BoardroomPage() {
     setMicTestLevel(0);
   }, []);
 
+  const refreshMicDevices = useCallback(async () => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const audioInputs = devices
+        .filter((d) => d.kind === 'audioinput')
+        .map((d, idx) => ({
+          deviceId: d.deviceId,
+          label: d.label || `Microphone ${idx + 1}`,
+        }));
+      setMicDevices(audioInputs);
+    } catch {
+      // Ignore enumeration errors before permission is granted
+    }
+  }, []);
+
   const toggleMicTest = useCallback(async () => {
     if (isTestingMic) {
       stopMicTest();
@@ -191,8 +212,11 @@ export default function BoardroomPage() {
     }
     setMicTestError(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: selectedMicId ? { deviceId: { ideal: selectedMicId } } : true,
+      });
       micTestStreamRef.current = stream;
+      void refreshMicDevices();
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -223,7 +247,7 @@ export default function BoardroomPage() {
       setMicTestError('Microphone permission blocked or unavailable.');
       stopMicTest();
     }
-  }, [isTestingMic, stopMicTest]);
+  }, [isTestingMic, refreshMicDevices, selectedMicId, stopMicTest]);
 
   useEffect(() => {
     if (status !== 'idle') return;
@@ -236,11 +260,18 @@ export default function BoardroomPage() {
   useEffect(() => {
     queueMicrotask(() => {
       setIsSoundMuted(isUiSoundMuted());
+      try {
+        const savedMode = localStorage.getItem('merit_mic_input_mode');
+        if (savedMode === 'auto' || savedMode === 'ptt') {
+          setMicInputMode(savedMode);
+        }
+      } catch {}
+      void refreshMicDevices();
     });
     return () => {
       stopMicTest();
     };
-  }, [stopMicTest]);
+  }, [refreshMicDevices, stopMicTest]);
 
   const handleToggleSound = () => {
     const next = !isSoundMuted;
@@ -320,10 +351,12 @@ export default function BoardroomPage() {
     stopMicTest();
     setErrorMessage(null);
     setStatus('connecting');
-    setActiveSessionInfo(null);
     setTranscript([]);
     transcriptRef.current = [];
     setLivePartial(null);
+    setAnswerSeconds(0);
+    setThinkingPauseSeconds(0);
+    setIsPttActive(false);
 
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('ibps_evaluation_report');
@@ -384,7 +417,7 @@ export default function BoardroomPage() {
         } else {
           throw new Error(
             errJson.error ||
-              'Unable to obtain Gemini Live session token. Please ensure GEMINI_API_KEY is configured or enter your API key.'
+              'Unable to start your interview session right now. Please try again in a moment.'
           );
         }
       }
@@ -393,15 +426,62 @@ export default function BoardroomPage() {
         apiKey: token,
         model: discoveredModel,
         voices: discoveredVoices,
+        micInputMode,
+        micDeviceId: selectedMicId || undefined,
         profile,
         dossier,
         initialSeat: (profile.drillSeat || 1) as PanelSeatId,
         callbacks: {
           onStatusChange: (newStatus) => {
             setStatus(newStatus);
+            if (newStatus !== 'connecting' && newStatus !== 'switching') {
+              setReconnectingMessage(null);
+            }
+            if (newStatus !== 'listening') {
+              setIsPttActive(false);
+              setThinkingPauseSeconds(0);
+              setAnswerSeconds(0);
+            }
+            if (newStatus === 'listening') {
+              setLiveAnnouncement('Your turn to speak');
+            } else if (newStatus === 'speaking') {
+              setLiveAnnouncement('Panelist preparing reply');
+            } else if (newStatus === 'switching') {
+              setLiveAnnouncement('Passing microphone to next panelist');
+            } else if (newStatus === 'completed') {
+              setLiveAnnouncement('Interview concluded');
+            }
+            if (
+              newStatus === 'switching' ||
+              newStatus === 'idle' ||
+              newStatus === 'completed' ||
+              newStatus === 'error'
+            ) {
+              if (panelistSpeakingTimerRef.current) {
+                clearTimeout(panelistSpeakingTimerRef.current);
+                panelistSpeakingTimerRef.current = null;
+              }
+              setPanelistSpeaking(false);
+            }
           },
-          onSessionInfoChange: (info) => {
-            setActiveSessionInfo(info);
+          onThinkingPauseChange: (remainingSeconds) => {
+            setThinkingPauseSeconds(remainingSeconds);
+            if (remainingSeconds === 0) {
+              setLiveAnnouncement('Thinking pause ended, your turn to speak');
+            }
+          },
+          onReconnectingChange: (info) => {
+            setReconnectingMessage(info.active ? info.message || 'Reconnecting live audio...' : null);
+          },
+          onDeviceRecovered: (msg) => {
+            setDeviceNotice(msg);
+            if (deviceNoticeTimerRef.current) {
+              clearTimeout(deviceNoticeTimerRef.current);
+            }
+            deviceNoticeTimerRef.current = setTimeout(() => {
+              setDeviceNotice(null);
+              deviceNoticeTimerRef.current = null;
+            }, 3000);
           },
           onActiveSeatChange: (seat) => {
             const prevSeat = activeSeatRef.current;
@@ -429,30 +509,27 @@ export default function BoardroomPage() {
               panelistSpeakingTimerRef.current = null;
             }
             setPanelistSpeaking(false);
-            setPanelistAudioLevel(0);
+            setAnswerSeconds(0);
+            setThinkingPauseSeconds(0);
+            setIsPttActive(false);
             setActiveSeat(seat);
             activeSeatRef.current = seat;
             setLivePartial(null);
           },
           onAudioLevel: (speaker, level) => {
             if (speaker === 'panelist') {
-              setPanelistAudioLevel(level);
               if (level > 0.04) {
                 if (panelistSpeakingTimerRef.current) {
                   clearTimeout(panelistSpeakingTimerRef.current);
                   panelistSpeakingTimerRef.current = null;
                 }
                 setPanelistSpeaking(true);
-              } else {
-                if (!panelistSpeakingTimerRef.current) {
-                  panelistSpeakingTimerRef.current = setTimeout(() => {
-                    setPanelistSpeaking(false);
-                    panelistSpeakingTimerRef.current = null;
-                  }, 650);
-                }
+              } else if (!panelistSpeakingTimerRef.current) {
+                panelistSpeakingTimerRef.current = setTimeout(() => {
+                  setPanelistSpeaking(false);
+                  panelistSpeakingTimerRef.current = null;
+                }, 650);
               }
-            } else {
-              setCandidateAudioLevel(level);
             }
           },
           onTranscriptUpdate: (entries, partial) => {
@@ -511,14 +588,7 @@ export default function BoardroomPage() {
     setTypedAnswer('');
   };
 
-  // 9. Simulate Demo Answer helper
-  const handleSimulateDemo = () => {
-    if (!controller) return;
-    const sample = DEMO_RESPONSES[activeSeat] || DEMO_RESPONSES[1];
-    controller.sendCandidateText(sample);
-  };
-
-  // 10. End & Generate Scorecard
+  // 9. End & Generate Scorecard
   const endInterview = useCallback(async () => {
     const activeCtrl = controllerRef.current;
     let finalTranscript = transcriptRef.current;
@@ -528,7 +598,6 @@ export default function BoardroomPage() {
       controllerRef.current = null;
       setController(null);
     }
-    setActiveSessionInfo(null);
 
     if (typeof window !== 'undefined') {
       sessionStorage.removeItem('ibps_evaluation_report');
@@ -547,47 +616,161 @@ export default function BoardroomPage() {
     status === 'speaking' ||
     status === 'listening' ||
     status === 'switching';
-  const activeVoiceLabel = activeSessionInfo
-    ? activeSessionInfo.voice.source === 'catalog'
-      ? `Voice: ${activeSessionInfo.voice.displayName || activeSessionInfo.voice.voiceName} · Indian English`
-      : `Voice: ${activeSessionInfo.voice.displayName || activeSessionInfo.voice.voiceName}`
-    : undefined;
-  const activeSessionTooltip = activeSessionInfo
-    ? `${activeSessionInfo.model} · ${activeVoiceLabel}`
-    : undefined;
-  const activeModelShortLabel = activeSessionInfo?.model.startsWith('gemini-4-live')
-    ? '4 Live'
-    : activeSessionInfo?.model.startsWith('gemini-3.8-live')
-    ? '3.8 Live'
-    : activeSessionInfo?.model;
 
-  // 11. Done Speaking Action (Manual Turn Completion via Button or Spacebar)
+  // 10. Done Speaking Action (Manual Turn Completion via Button or Spacebar)
+  const triggerDoneSpeakingFlash = useCallback(() => {
+    setDoneSpeakingFlash(true);
+    if (doneSpeakingTimerRef.current) {
+      clearTimeout(doneSpeakingTimerRef.current);
+    }
+    doneSpeakingTimerRef.current = setTimeout(() => {
+      setDoneSpeakingFlash(false);
+      doneSpeakingTimerRef.current = null;
+    }, 1200);
+  }, []);
+
   const handleDoneSpeaking = useCallback(() => {
     if (!isCallLive || panelistSpeaking) return;
 
+    let accepted = false;
     try {
-      controller?.finishCandidateTurn();
+      accepted = controller?.finishCandidateTurn() ?? false;
     } catch (err) {
       console.warn('finishCandidateTurn failed:', err);
     }
 
-    setDoneSpeakingFlash(true);
-    setTimeout(() => {
-      setDoneSpeakingFlash(false);
-    }, 1200);
+    if (!accepted) return;
+    triggerDoneSpeakingFlash();
+  }, [controller, isCallLive, panelistSpeaking, triggerDoneSpeakingFlash]);
+
+  const handleChangeMicMode = useCallback(
+    (nextMode: MicInputMode) => {
+      setMicInputMode(nextMode);
+      setIsPttActive(false);
+      try {
+        localStorage.setItem('merit_mic_input_mode', nextMode);
+      } catch {}
+      controller?.setMicInputMode(nextMode);
+      setLiveAnnouncement(
+        nextMode === 'ptt'
+          ? 'Push-to-Talk enabled. Hold Space to speak.'
+          : 'Auto Voice Detection enabled.'
+      );
+    },
+    [controller]
+  );
+
+  const handlePttDown = useCallback(() => {
+    if (!isCallLive || panelistSpeaking || micInputMode !== 'ptt') return;
+    const started = controller?.startPushToTalk() ?? false;
+    if (started) {
+      setIsPttActive(true);
+      setLiveAnnouncement('Recording answer');
+    }
+  }, [controller, isCallLive, micInputMode, panelistSpeaking]);
+
+  const handlePttUp = useCallback(() => {
+    setIsPttActive((wasActive) => {
+      if (!wasActive) return false;
+      const accepted = controller?.stopPushToTalk() ?? false;
+      if (accepted) {
+        triggerDoneSpeakingFlash();
+      }
+      return false;
+    });
+  }, [controller, triggerDoneSpeakingFlash]);
+
+  const handleToggleThinkingPause = useCallback(() => {
+    if (!controller || !isCallLive || panelistSpeaking || status !== 'listening') return;
+    if (thinkingPauseSeconds > 0) {
+      controller.cancelThinkingPause();
+      setLiveAnnouncement('Mic resumed');
+    } else {
+      const started = controller.startThinkingPause(10);
+      if (started) {
+        setLiveAnnouncement('Thinking pause started for 10 seconds');
+      }
+    }
+  }, [controller, isCallLive, panelistSpeaking, status, thinkingPauseSeconds]);
+
+  const handleRepeatQuestion = useCallback(() => {
+    if (!controller || !isCallLive || panelistSpeaking) return;
+    const requested = controller.requestRepeatQuestion();
+    if (!requested) return;
+    setLiveAnnouncement('Asking panelist to repeat the question');
+    setRepeatFlash(true);
+    if (repeatTimerRef.current) {
+      clearTimeout(repeatTimerRef.current);
+    }
+    repeatTimerRef.current = setTimeout(() => {
+      setRepeatFlash(false);
+      repeatTimerRef.current = null;
+    }, 1500);
   }, [controller, isCallLive, panelistSpeaking]);
 
-  // Spacebar keyboard listener for Done Speaking
+  // Stable 60fps metering callbacks for child visualizers (avoids 10Hz React state churn)
+  const getPanelistFrequencyBins = useCallback((target: Uint8Array<ArrayBuffer>) => {
+    return controllerRef.current?.getPanelistFrequencyBins(target) ?? false;
+  }, []);
+
+  const getCandidateAudioLevel = useCallback(() => {
+    return controllerRef.current?.getCandidateAudioLevel() ?? 0;
+  }, []);
+
+  const handleSelectMicDevice = useCallback(
+    async (nextDeviceId: string) => {
+      setSelectedMicId(nextDeviceId);
+      if (controllerRef.current && isCallLive) {
+        try {
+          await controllerRef.current.switchMicDevice(nextDeviceId);
+        } catch (err) {
+          console.warn('Could not switch microphone device:', err);
+        }
+      }
+    },
+    [isCallLive]
+  );
+
+  // Warn before accidentally closing/refreshing an active live interview tab
   useEffect(() => {
+    if (!isCallLive) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isCallLive]);
+
+  // Answer stopwatch while candidate has the floor
+  useEffect(() => {
+    if (status !== 'listening' || thinkingPauseSeconds > 0) return;
+    const interval = setInterval(() => {
+      setAnswerSeconds((sec) => sec + 1);
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [status, thinkingPauseSeconds]);
+
+  // Spacebar keyboard listener for Done Speaking (Auto) or Push-to-Talk (PTT)
+  useEffect(() => {
+    const isTypingTarget = (target: HTMLElement | null) =>
+      Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+      );
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
-      const target = document.activeElement as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.isContentEditable)
-      ) {
+      if (isTypingTarget(document.activeElement as HTMLElement | null)) return;
+
+      if (micInputMode === 'ptt' && isCallLive && !panelistSpeaking && status === 'listening') {
+        e.preventDefault();
+        if (!e.repeat) {
+          handlePttDown();
+        }
         return;
       }
 
@@ -597,91 +780,44 @@ export default function BoardroomPage() {
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [handleDoneSpeaking, isCallLive, panelistSpeaking]);
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || micInputMode !== 'ptt') return;
+      if (isTypingTarget(document.activeElement as HTMLElement | null)) return;
+      e.preventDefault();
+      handlePttUp();
+    };
 
-  // Stable Hold-Timer (Hysteresis) Note-Taking Hint Generator for Co-Panelists (2500ms hold)
-  const [activeNoteHint, setActiveNoteHint] = useState<{ seat: PanelSeatId; text: string } | null>(null);
-  const noteHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    if (!isCallLive) {
-      if (noteHintTimerRef.current) {
-        clearTimeout(noteHintTimerRef.current);
-        noteHintTimerRef.current = null;
+    const handleWindowBlur = () => {
+      if (micInputMode === 'ptt') {
+        handlePttUp();
       }
-      queueMicrotask(() => setActiveNoteHint(null));
-      return;
-    }
+    };
 
-    const isSpeaking = candidateAudioLevel > 0.04 || livePartial?.speaker === 'candidate';
-    if (!isSpeaking) return;
-
-    const text = (livePartial?.speaker === 'candidate' ? livePartial.text : '').toLowerCase();
-
-    // Default target: next seat in line
-    let targetSeat = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
-    let hint = 'Jotting evaluation notes...';
-
-    if (
-      text.includes('rbi') ||
-      text.includes('repo') ||
-      text.includes('npa') ||
-      text.includes('inflation') ||
-      text.includes('crr') ||
-      text.includes('policy') ||
-      text.includes('monetary')
-    ) {
-      targetSeat = activeSeat === 2 ? 1 : 2;
-      hint = 'Noting RBI policy response...';
-    } else if (
-      text.includes('degree') ||
-      text.includes('academic') ||
-      text.includes('economics') ||
-      text.includes('college') ||
-      text.includes('study') ||
-      text.includes('research')
-    ) {
-      targetSeat = activeSeat === 3 ? 1 : 3;
-      hint = 'Reviewing academic points...';
-    } else if (
-      text.includes('rural') ||
-      text.includes('kisan') ||
-      text.includes('branch') ||
-      text.includes('customer') ||
-      text.includes('hindi') ||
-      text.includes('situation')
-    ) {
-      targetSeat = activeSeat === 4 ? 1 : 4;
-      hint = 'Evaluating situational readiness...';
-    } else if (
-      text.includes('career') ||
-      text.includes('bank') ||
-      text.includes('psu') ||
-      text.includes('motivation') ||
-      text.includes('leadership')
-    ) {
-      targetSeat = activeSeat === 1 ? 2 : 1;
-      hint = 'Noting career motivation...';
-    }
-
-    queueMicrotask(() => setActiveNoteHint({ seat: targetSeat, text: hint }));
-
-    if (noteHintTimerRef.current) {
-      clearTimeout(noteHintTimerRef.current);
-    }
-    noteHintTimerRef.current = setTimeout(() => {
-      setActiveNoteHint(null);
-      noteHintTimerRef.current = null;
-    }, 2500);
-  }, [candidateAudioLevel, livePartial, isCallLive, activeSeat]);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleWindowBlur);
+    };
+  }, [
+    handleDoneSpeaking,
+    handlePttDown,
+    handlePttUp,
+    isCallLive,
+    micInputMode,
+    panelistSpeaking,
+    status,
+  ]);
 
   // Clean up timers on unmount
   useEffect(() => {
     return () => {
-      if (noteHintTimerRef.current) clearTimeout(noteHintTimerRef.current);
       if (panelistSpeakingTimerRef.current) clearTimeout(panelistSpeakingTimerRef.current);
+      if (doneSpeakingTimerRef.current) clearTimeout(doneSpeakingTimerRef.current);
+      if (repeatTimerRef.current) clearTimeout(repeatTimerRef.current);
+      if (deviceNoticeTimerRef.current) clearTimeout(deviceNoticeTimerRef.current);
     };
   }, []);
 
@@ -699,9 +835,40 @@ export default function BoardroomPage() {
   const isDrillMode = Boolean(profile.drillSeat);
   const questionQuota = getQuestionQuotaForProfile(profile);
 
-  // Last turn for live subtitle display when captions are on
-  const latestTurn =
-    transcript.length > 0 ? transcript[transcript.length - 1] : null;
+  // Pinned current panelist question so candidate can reference it throughout their answer
+  const pinnedQuestion = (() => {
+    if (livePartial?.speaker === 'panelist' && livePartial.text.trim()) {
+      return {
+        speakerName: activePanelist.name,
+        text: livePartial.text.trim(),
+        isLive: true,
+      };
+    }
+
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      const entry = transcript[i];
+      if (entry.speaker === 'panelist' && entry.seat === activeSeat && entry.text.trim()) {
+        return {
+          speakerName: entry.speakerName,
+          text: entry.text.trim(),
+          isLive: false,
+        };
+      }
+    }
+
+    for (let i = transcript.length - 1; i >= 0; i--) {
+      const entry = transcript[i];
+      if (entry.speaker === 'panelist' && entry.text.trim()) {
+        return {
+          speakerName: entry.speakerName,
+          text: entry.text.trim(),
+          isLive: false,
+        };
+      }
+    }
+
+    return null;
+  })();
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#FAFAFA] text-[#18181B] select-none">
@@ -731,10 +898,7 @@ export default function BoardroomPage() {
           <div className="h-3 w-px bg-[#E4E4E7] mx-1 hidden sm:block" />
 
           {/* Status Indicator */}
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]"
-            title={activeSessionTooltip}
-          >
+          <div className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]">
             <span
               className={`w-1.5 h-1.5 rounded-full ${
                 isCallLive
@@ -746,47 +910,89 @@ export default function BoardroomPage() {
                   : 'bg-[#A1A1AA]'
               }`}
             />
-            <span className="capitalize">
-              {status === 'idle' ? 'Standby' : status}
+            <span>
+              {isCallLive
+                ? 'Live'
+                : status === 'connecting'
+                ? 'Connecting'
+                : status === 'completed'
+                ? 'Ended'
+                : status === 'error'
+                ? 'Disconnected'
+                : 'Ready'}
             </span>
           </div>
-
-          {isCallLive && activeModelShortLabel && (
-            <div
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#F4F4F5] border border-[#E4E4E7] text-[11px] font-medium text-[#52525B]"
-              title={activeSessionTooltip}
-            >
-              <span className="font-mono">{activeModelShortLabel}</span>
-              {activeSessionInfo?.voice.source === 'catalog' && (
-                <>
-                  <span className="w-1 h-1 rounded-full bg-[#D4D4D8]" />
-                  <span>en-IN</span>
-                </>
-              )}
-            </div>
-          )}
         </div>
 
-        {/* Right: Monospace Session Timer & Active Seat Tag */}
-        <div className="flex items-center gap-2.5">
+        {/* Right: Layout, Captions, Sound, Seat & Session Timer */}
+        <div className="flex items-center gap-2">
           {profile.boardTemperament === 'stress' && (
-            <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFF7ED] border border-[#FED7AA] text-[11px] font-semibold text-[#C2410C]">
+            <div className="hidden lg:flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FFF7ED] border border-[#FED7AA] text-[11px] font-semibold text-[#C2410C]">
               <Flame className="w-3 h-3" strokeWidth={1.75} />
               <span>Stress Panel</span>
             </div>
           )}
 
           {/* Active Seat Pill */}
-          <div
-            className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#52525B]"
-            title={activeSessionTooltip}
-          >
+          <div className="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-xs text-[#52525B]">
             <span className="text-[#71717A] font-mono text-[11px]">
               {isDrillMode ? `Drill · Seat ${activeSeat}` : `Seat ${activeSeat}/4`}
             </span>
             <span className="w-1 h-1 rounded-full bg-[#D4D4D8]" />
             <span className="font-semibold text-[#18181B]">{activePanelist.name}</span>
           </div>
+
+          {/* Layout Switcher Pill: Spotlight | Grid */}
+          <div
+            role="group"
+            aria-label="Board layout"
+            className="hidden sm:flex items-center p-0.5 rounded-lg bg-[#F4F4F5] border border-[#E4E4E7] text-[11px]"
+          >
+            <button
+              type="button"
+              aria-pressed={layoutMode === 'spotlight'}
+              onClick={() => setLayoutMode('spotlight')}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-md transition cursor-pointer ${
+                layoutMode === 'spotlight'
+                  ? 'bg-white text-[#18181B] font-semibold shadow-2xs'
+                  : 'text-[#71717A] hover:text-[#18181B]'
+              }`}
+              title="Spotlight view: Focus on active speaker"
+            >
+              <Layout className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden lg:inline">Spotlight</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={layoutMode === 'grid'}
+              onClick={() => setLayoutMode('grid')}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-md transition cursor-pointer ${
+                layoutMode === 'grid'
+                  ? 'bg-white text-[#18181B] font-semibold shadow-2xs'
+                  : 'text-[#71717A] hover:text-[#18181B]'
+              }`}
+              title="Grid view: View all panelists"
+            >
+              <LayoutGrid className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden lg:inline">Grid</span>
+            </button>
+          </div>
+
+          {/* Closed Captions & Question Strip Toggle */}
+          <button
+            type="button"
+            aria-pressed={showCaptions}
+            onClick={() => setShowCaptions((prev) => !prev)}
+            className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+              showCaptions
+                ? 'bg-[#18181B] border-[#18181B] text-white'
+                : 'bg-[#FAFAFA] border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] hover:bg-[#F4F4F5]'
+            }`}
+            title={showCaptions ? 'Hide question strip & captions' : 'Show question strip & captions'}
+            aria-label={showCaptions ? 'Hide question strip and captions' : 'Show question strip and captions'}
+          >
+            <Subtitles className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </button>
 
           {/* UI Sound Mute Toggle */}
           <button
@@ -809,6 +1015,20 @@ export default function BoardroomPage() {
           </div>
         </div>
       </header>
+
+      {/* Calm Non-Blocking Reconnection / Device Recovery Banner */}
+      {reconnectingMessage && (
+        <div className="bg-[#FEFCE8] border-b border-[#FDE68A] px-5 py-1.5 text-xs text-[#92400E] flex items-center justify-center gap-2 z-30 shrink-0">
+          <span className="w-2 h-2 rounded-full bg-[#D97706] animate-pulse" />
+          <span className="font-medium">{reconnectingMessage}</span>
+        </div>
+      )}
+      {!reconnectingMessage && deviceNotice && (
+        <div className="bg-[#ECFDF5] border-b border-[#A7F3D0] px-5 py-1.5 text-xs text-[#065F46] flex items-center justify-center gap-2 z-30 shrink-0">
+          <span className="w-2 h-2 rounded-full bg-[#0D9488]" />
+          <span className="font-medium">{deviceNotice}</span>
+        </div>
+      )}
 
       {/* Dismissible Error Banner */}
       {errorMessage && (
@@ -861,6 +1081,14 @@ export default function BoardroomPage() {
             </div>
           )}
 
+          {/* Repeat Question Feedback Toast */}
+          {repeatFlash && (
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none px-4 py-2 rounded-full bg-[#EEF2FF] border border-[#C7D2FE] shadow-lg flex items-center gap-2 text-xs text-[#4F46E5] font-medium backdrop-blur-md animate-fade-in">
+              <RotateCcw className="w-3.5 h-3.5 animate-spin" strokeWidth={2} />
+              <span>Asking {activePanelist.shortName} to repeat the question...</span>
+            </div>
+          )}
+
           {layoutMode === 'spotlight' ? (
             /* Mode A: Spotlight View (Default) */
             <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 md:gap-4 h-full min-h-0 overflow-hidden">
@@ -870,12 +1098,16 @@ export default function BoardroomPage() {
                   panelist={activePanelist}
                   isActive={true}
                   isSpeaking={panelistSpeaking}
-                  audioLevel={panelistAudioLevel}
+                  getFrequencyBins={getPanelistFrequencyBins}
                   canPassMic={isCallLive && !isDrillMode}
                   variant="spotlight"
                   status={status}
                   questionsAsked={questionsAskedBySeat[activeSeat] || 0}
                   questionQuota={questionQuota}
+                  micInputMode={micInputMode}
+                  isPttActive={isPttActive}
+                  thinkingPauseSeconds={thinkingPauseSeconds}
+                  answerSeconds={answerSeconds}
                   onPassMic={() => {
                     const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
                     handlePassMic(next);
@@ -901,11 +1133,6 @@ export default function BoardroomPage() {
                     contextState = 'Up next';
                   }
 
-                  const hint =
-                    !isDrillMode && activeNoteHint?.seat === panelist.seat
-                      ? activeNoteHint.text
-                      : null;
-
                   return (
                     <div key={panelist.seat} className={isDrillMode ? 'opacity-45' : ''}>
                       <PanelistCard
@@ -919,7 +1146,6 @@ export default function BoardroomPage() {
                         filmstripContextState={contextState}
                         questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
                         questionQuota={questionQuota}
-                        noteTakingHint={hint}
                         onPassMic={() => handlePassMic(panelist.seat)}
                       />
                     </div>
@@ -932,7 +1158,7 @@ export default function BoardroomPage() {
                     candidateName={profile.name}
                     isInterviewActive={isCallLive}
                     isMicMuted={isMicMuted}
-                    candidateAudioLevel={candidateAudioLevel}
+                    getCandidateAudioLevel={getCandidateAudioLevel}
                     isCameraOn={isCameraOn}
                     onToggleCamera={() => setIsCameraOn((prev) => !prev)}
                     onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
@@ -949,23 +1175,18 @@ export default function BoardroomPage() {
                 {PANELISTS.map((panelist) => {
                   const isActive = panelist.seat === activeSeat;
                   const dimmedInDrill = isDrillMode && !isActive;
-                  const hint =
-                    !isDrillMode && !isActive && activeNoteHint?.seat === panelist.seat
-                      ? activeNoteHint.text
-                      : null;
                   return (
                     <div key={panelist.seat} className={`h-full min-h-0 ${dimmedInDrill ? 'opacity-40' : ''}`}>
                       <PanelistCard
                         panelist={panelist}
                         isActive={isActive}
                         isSpeaking={isActive && panelistSpeaking}
-                        audioLevel={isActive ? panelistAudioLevel : 0}
+                        getFrequencyBins={isActive ? getPanelistFrequencyBins : undefined}
                         canPassMic={isCallLive && !isDrillMode}
                         variant="grid"
                         status={status}
                         questionsAsked={questionsAskedBySeat[panelist.seat] || 0}
                         questionQuota={questionQuota}
-                        noteTakingHint={hint}
                         onPassMic={() => {
                           if (isActive) {
                             const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
@@ -988,7 +1209,7 @@ export default function BoardroomPage() {
                     candidateName={profile.name}
                     isInterviewActive={isCallLive}
                     isMicMuted={isMicMuted}
-                    candidateAudioLevel={candidateAudioLevel}
+                    getCandidateAudioLevel={getCandidateAudioLevel}
                     isCameraOn={isCameraOn}
                     onToggleCamera={() => setIsCameraOn((prev) => !prev)}
                     onSnapshotsChange={(snaps) => setWebcamSnapshots(snaps)}
@@ -1062,17 +1283,17 @@ export default function BoardroomPage() {
                     <span>
                       {profile.sessionMode === 'quick' ? 'Express (2 turns)' : 'Comprehensive (3 turns)'}
                     </span>
-                    <span className="text-[#52525B] font-mono">Panel Room 1</span>
+                    <span className="text-[#52525B] font-mono">{profile.targetExam}</span>
                   </div>
                 </div>
               </div>
             </div>
           )}
 
-          {/* Pre-Entry Greenroom Strip (Mic Check + Rotating Tip before entering) */}
+          {/* Pre-Entry Greenroom Strip (Mic + Speaker Check, Device Selector & Tip) */}
           {status === 'idle' && (
             <div className="mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-2xs">
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
                 <button
                   type="button"
                   onClick={toggleMicTest}
@@ -1085,6 +1306,35 @@ export default function BoardroomPage() {
                   <Mic className="w-3.5 h-3.5" strokeWidth={1.75} />
                   <span>{isTestingMic ? 'Stop mic test' : 'Test mic'}</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => playSpeakerTestChime()}
+                  className="px-3 py-1.5 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] hover:bg-[#F4F4F5] text-xs font-semibold text-[#18181B] transition flex items-center gap-1.5 cursor-pointer shrink-0"
+                  title="Play a test chime to verify your speakers or headphones"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-[#4F46E5]" strokeWidth={1.75} />
+                  <span>Test speaker</span>
+                </button>
+
+                {micDevices.length > 0 && (
+                  <select
+                    aria-label="Select microphone"
+                    value={selectedMicId}
+                    onChange={(e) => {
+                      void handleSelectMicDevice(e.target.value);
+                    }}
+                    className="max-w-[180px] px-2.5 py-1.5 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] text-[11px] font-medium text-[#18181B] focus:outline-none focus:border-[#4F46E5] cursor-pointer truncate"
+                    title="Choose microphone input device"
+                  >
+                    <option value="">Default microphone</option>
+                    {micDevices.map((dev) => (
+                      <option key={dev.deviceId} value={dev.deviceId}>
+                        {dev.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
                 {isTestingMic && (
                   <div className="flex items-end gap-1 h-4" aria-label="Microphone input level">
@@ -1116,26 +1366,75 @@ export default function BoardroomPage() {
             </div>
           )}
 
-          {/* Crisp Single-Line Rolling Closed Captions (CC Overlay) */}
-          {showCaptions && (livePartial || (panelistSpeaking && latestTurn)) && (
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl w-[90%] md:w-auto px-5 py-2.5 rounded-2xl bg-[#18181B]/90 backdrop-blur-md text-white text-center pointer-events-none transition-all z-20 shadow-xl">
-              <span className="text-xs font-semibold text-[#C7D2FE] mr-2">
-                {livePartial
-                  ? livePartial.speaker === 'candidate'
-                    ? profile.name
-                    : activePanelist.name
-                  : activePanelist.name}
-                :
-              </span>
-              <span className="text-sm text-white font-normal">
-                {(() => {
-                  const captionText = livePartial ? livePartial.text : latestTurn?.text || '';
-                  const words = captionText.trim().split(/\s+/).filter(Boolean);
-                  const rollingText =
-                    words.length > 16 ? '...' + words.slice(-16).join(' ') : captionText;
-                  return rollingText;
-                })()}
-              </span>
+          {/* Pinned Current Question Strip + Live Candidate Speech Preview */}
+          {isCallLive && showCaptions && (pinnedQuestion || livePartial) && (
+            <div className="mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white/95 backdrop-blur-md px-4 py-3 shadow-xs transition-all">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: activePanelist.accentColor }}
+                  />
+                  <span className="text-[11px] font-semibold text-[#18181B] truncate">
+                    {pinnedQuestion?.speakerName || activePanelist.name}
+                  </span>
+                  <span className="text-[10px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#F4F4F5] text-[#52525B] border border-[#E4E4E7]">
+                    {pinnedQuestion?.isLive ? 'Speaking live' : 'Current Question'}
+                  </span>
+                </div>
+
+                {thinkingPauseSeconds > 0 ? (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-mono font-semibold text-[#92400E] bg-[#FEFCE8] border border-[#FDE68A] px-2 py-0.5 rounded-full">
+                      Thinking pause · {thinkingPauseSeconds}s
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleToggleThinkingPause}
+                      className="text-[11px] font-semibold text-[#4F46E5] hover:underline cursor-pointer"
+                    >
+                      Speak now
+                    </button>
+                  </div>
+                ) : status === 'listening' ? (
+                  <div
+                    className="flex items-center gap-1.5 text-[11px] font-mono font-medium tabular-nums"
+                    title="Aim for 30–60 second structured answers"
+                  >
+                    <span
+                      className={`px-2 py-0.5 rounded-full border ${
+                        answerSeconds > 80
+                          ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#9F1239]'
+                          : answerSeconds >= 60
+                          ? 'bg-[#FEFCE8] border-[#FDE68A] text-[#92400E]'
+                          : 'bg-[#EEF2FF] border-[#C7D2FE] text-[#4F46E5]'
+                      }`}
+                    >
+                      {formatTime(answerSeconds)} · Ideal 30–60s
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+
+              {pinnedQuestion && (
+                <p className="text-xs sm:text-[13px] text-[#18181B] leading-relaxed max-h-20 overflow-y-auto select-text">
+                  {pinnedQuestion.text}
+                </p>
+              )}
+
+              {livePartial?.speaker === 'candidate' && livePartial.text.trim() && (
+                <div className="mt-1.5 pt-1.5 border-t border-[#F4F4F5] flex items-center gap-2 text-xs text-[#52525B]">
+                  <span className="font-semibold text-[#4F46E5] shrink-0">You:</span>
+                  <span className="italic truncate">
+                    {(() => {
+                      const words = livePartial.text.trim().split(/\s+/).filter(Boolean);
+                      return words.length > 18
+                        ? '...' + words.slice(-18).join(' ')
+                        : livePartial.text.trim();
+                    })()}
+                  </span>
+                </div>
+              )}
             </div>
           )}
         </main>
@@ -1245,7 +1544,7 @@ export default function BoardroomPage() {
                 </div>
 
                 {/* Text Fallback Input */}
-                <div className="p-3 border-t border-[#E4E4E7] bg-white space-y-2 shrink-0">
+                <div className="p-3 border-t border-[#E4E4E7] bg-white shrink-0">
                   <form onSubmit={handleSendText} className="flex gap-2">
                     <input
                       type="text"
@@ -1263,18 +1562,6 @@ export default function BoardroomPage() {
                       <Send className="w-3.5 h-3.5" strokeWidth={1.75} />
                     </button>
                   </form>
-
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={handleSimulateDemo}
-                      disabled={!isCallLive}
-                      className="text-[11px] text-[#71717A] hover:text-[#18181B] underline underline-offset-2 transition disabled:opacity-30 cursor-pointer"
-                      title="Insert a sample candidate answer for silent testing"
-                    >
-                      Demo: insert sample answer (Seat {activeSeat})
-                    </button>
-                  </div>
                 </div>
               </div>
             )}
@@ -1452,7 +1739,7 @@ export default function BoardroomPage() {
                               : 'bg-white text-[#52525B] border border-[#E4E4E7]'
                           }`}
                         >
-                          {dossier.isLiveGrounded ? 'Live Search' : 'Static Ref'}
+                          {dossier.isLiveGrounded ? 'Updated' : 'Reference'}
                         </span>
                       </div>
                       <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[11px]">
@@ -1485,7 +1772,7 @@ export default function BoardroomPage() {
                         {dossier.rbiQuickRef}
                       </pre>
                       <p className="text-[10px] text-[#B45309] leading-relaxed">
-                        AI-fetched or static reference figures may lag official MPC announcements.
+                        Reference rates may lag official MPC announcements.
                         Verify at rbi.org.in.
                       </p>
                     </div>
@@ -1497,58 +1784,70 @@ export default function BoardroomPage() {
         )}
       </div>
 
-      {/* Bottom Control Bar */}
-      <footer className="h-20 px-6 flex items-center justify-between border-t border-[#E4E4E7] bg-white shrink-0 z-30">
-        {/* Left: Meeting Metadata & Layout Switcher Pill */}
-        <div className="hidden md:flex items-center gap-3">
-          <div className="flex items-center gap-2 text-xs">
-            <span className="font-display font-bold text-[#18181B]">IBPS PO Board</span>
-            <span className="text-[#D4D4D8]">·</span>
-            <span className="text-[#71717A]">Panel Room 1</span>
+      {/* Accessible live status announcements outside the toolbar */}
+      <div role="status" aria-live="polite" className="sr-only">
+        {liveAnnouncement}
+      </div>
+
+      {/* Bottom Control Bar (Calm Single-Row Executive Dock) */}
+      <footer className="min-h-20 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#E4E4E7] bg-white shrink-0 z-30">
+        {/* Left: Board Label & Mic Input Mode Switcher */}
+        <div className="flex items-center gap-2.5">
+          <div className="hidden xl:flex items-center gap-2 text-xs">
+            <span className="font-display font-bold text-[#18181B]">{profile.targetExam} Board</span>
           </div>
 
-          <div className="h-3.5 w-px bg-[#E4E4E7]" />
+          <div className="hidden xl:block h-3.5 w-px bg-[#E4E4E7]" />
 
-          {/* Layout Switcher Pill: Spotlight | Grid */}
-          <div className="flex items-center p-0.5 rounded-xl bg-[#F4F4F5] border border-[#E4E4E7] text-xs">
+          {/* Mic Input Mode Pill: Auto VAD | Push-to-Talk */}
+          <div
+            role="group"
+            aria-label="Microphone mode"
+            className="flex items-center p-0.5 rounded-xl bg-[#F4F4F5] border border-[#E4E4E7] text-xs"
+          >
             <button
               type="button"
-              onClick={() => setLayoutMode('spotlight')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                layoutMode === 'spotlight'
+              aria-pressed={micInputMode === 'auto'}
+              onClick={() => handleChangeMicMode('auto')}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] ${
+                micInputMode === 'auto'
                   ? 'bg-white text-[#18181B] font-semibold shadow-2xs'
                   : 'text-[#71717A] hover:text-[#18181B]'
               }`}
-              title="Spotlight view: Focus on active speaker"
+              title="Auto Voice Detection: speak hands-free, press Space when done"
             >
-              <Layout className="w-3.5 h-3.5" strokeWidth={1.75} />
-              <span>Spotlight</span>
+              <span>Auto</span>
             </button>
             <button
               type="button"
-              onClick={() => setLayoutMode('grid')}
-              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition cursor-pointer ${
-                layoutMode === 'grid'
-                  ? 'bg-white text-[#18181B] font-semibold shadow-2xs'
+              aria-pressed={micInputMode === 'ptt'}
+              onClick={() => handleChangeMicMode('ptt')}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] ${
+                micInputMode === 'ptt'
+                  ? 'bg-[#EEF2FF] text-[#4F46E5] font-semibold shadow-2xs'
                   : 'text-[#71717A] hover:text-[#18181B]'
               }`}
-              title="Grid view: View all panelists"
+              title="Push-to-Talk (Noisy Room): hold Space or Hold to Speak while answering"
             >
-              <LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.75} />
-              <span>Grid</span>
+              <Radio className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+              <span>PTT</span>
             </button>
           </div>
         </div>
 
         {/* Center Control Dock */}
-        <div className="flex items-center gap-2.5 mx-auto lg:mx-0">
+        <div
+          role="toolbar"
+          aria-label="Interview room controls"
+          className="flex flex-wrap items-center justify-center gap-2 mx-auto lg:mx-0"
+        >
           {!isCallLive && status !== 'connecting' ? (
             <button
               type="button"
               onClick={startInterview}
-              className="bg-[#18181B] hover:bg-[#27272A] text-white px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-[0_2px_0_#000] active:translate-y-0.5 cursor-pointer"
+              className="bg-[#18181B] hover:bg-[#27272A] text-white px-6 h-11 rounded-full text-sm font-semibold transition flex items-center gap-2 shadow-[0_2px_0_#000] active:translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5]"
             >
-              <Play className="w-4 h-4 fill-current text-white" strokeWidth={1.75} />
+              <Play className="w-4 h-4 fill-current text-white" strokeWidth={1.75} aria-hidden="true" />
               <span>Knock &amp; Enter Boardroom</span>
             </button>
           ) : (
@@ -1556,8 +1855,10 @@ export default function BoardroomPage() {
               {/* Mic Mute / Unmute */}
               <button
                 type="button"
+                aria-pressed={isMicMuted}
+                aria-label={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
                 onClick={toggleMic}
-                className={`h-11 px-4 rounded-full border transition flex items-center justify-center cursor-pointer ${
+                className={`h-11 min-w-11 px-3.5 rounded-full border transition flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] ${
                   isMicMuted
                     ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#E11D48] hover:bg-[#FFE4E6]'
                     : 'bg-white border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
@@ -1565,37 +1866,122 @@ export default function BoardroomPage() {
                 title={isMicMuted ? 'Unmute microphone' : 'Mute microphone'}
               >
                 {isMicMuted ? (
-                  <MicOff className="w-4 h-4" strokeWidth={1.75} />
+                  <MicOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                 ) : (
-                  <Mic className="w-4 h-4" strokeWidth={1.75} />
+                  <Mic className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                 )}
               </button>
 
-              {/* Done Speaking [Space] Pill Button */}
-              {isCallLive && !panelistSpeaking && (
+              {/* Hero Turn Control: Interrupt (while panelist speaks) OR Hold-to-Speak / Done Speaking */}
+              {isCallLive && panelistSpeaking ? (
                 <button
                   type="button"
-                  onClick={handleDoneSpeaking}
-                  className="h-11 px-4 rounded-full bg-[#EEF2FF] hover:bg-[#E0E7FF] border border-[#C7D2FE] text-[#4F46E5] transition flex items-center gap-2 cursor-pointer shadow-2xs text-xs font-semibold animate-fade-in"
+                  aria-label="Interrupt speaker"
+                  onClick={handleBargeIn}
+                  className="h-11 px-4 rounded-full border border-[#FECDD3] bg-[#FFF1F2] hover:bg-[#FFE4E6] text-[#9F1239] transition flex items-center gap-2 cursor-pointer text-xs font-semibold animate-fade-in focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E11D48]"
+                  title="Interrupt current speaker immediately"
+                >
+                  <Hand className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Interrupt</span>
+                </button>
+              ) : isCallLive ? (
+                micInputMode === 'ptt' && status === 'listening' ? (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      handlePttDown();
+                    }}
+                    onPointerUp={handlePttUp}
+                    onPointerCancel={handlePttUp}
+                    className={`h-11 px-4 rounded-full border transition flex items-center gap-2 cursor-pointer shadow-2xs text-xs font-semibold select-none touch-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] ${
+                      isPttActive
+                        ? 'bg-[#0D9488] border-[#0D9488] text-white'
+                        : 'bg-[#EEF2FF] hover:bg-[#E0E7FF] border-[#C7D2FE] text-[#4F46E5]'
+                    }`}
+                    title="Hold Space or hold this button while speaking; release to send"
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isPttActive ? 'bg-white animate-ping' : 'bg-[#4F46E5]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{isPttActive ? 'Speaking — Release to Send' : 'Hold to Speak'}</span>
+                    <span
+                      className={`hidden sm:inline px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold ${
+                        isPttActive
+                          ? 'bg-white/20 text-white border border-white/30'
+                          : 'bg-white border border-[#C7D2FE] text-[#4F46E5]'
+                      }`}
+                    >
+                      Space
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleDoneSpeaking}
+                    className="h-11 px-4 rounded-full bg-[#EEF2FF] hover:bg-[#E0E7FF] border border-[#C7D2FE] text-[#4F46E5] transition flex items-center gap-2 cursor-pointer shadow-2xs text-xs font-semibold animate-fade-in focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5]"
+                    title={
+                      status === 'speaking'
+                        ? 'Nudge panelist to continue (Shortcut: Space)'
+                        : 'Signal to panelist that you are finished speaking (Shortcut: Space)'
+                    }
+                  >
+                    <Check className="w-4 h-4 text-[#4F46E5]" strokeWidth={2.25} aria-hidden="true" />
+                    <span>{status === 'speaking' ? 'Continue Panelist' : 'Done Speaking'}</span>
+                    <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-white border border-[#C7D2FE] font-mono text-[10px] text-[#4F46E5] font-semibold">
+                      Space
+                    </span>
+                  </button>
+                )
+              ) : null}
+
+              {/* Thinking Pause ("Need 10s") */}
+              {isCallLive && status === 'listening' && !panelistSpeaking && (
+                <button
+                  type="button"
+                  aria-pressed={thinkingPauseSeconds > 0}
+                  onClick={handleToggleThinkingPause}
+                  className={`h-11 px-3.5 rounded-full border transition flex items-center gap-1.5 cursor-pointer text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] ${
+                    thinkingPauseSeconds > 0
+                      ? 'bg-[#FEFCE8] border-[#FDE68A] text-[#92400E]'
+                      : 'bg-white border-[#E4E4E7] text-[#52525B] hover:bg-[#F4F4F5] hover:text-[#18181B]'
+                  }`}
                   title={
-                    status === 'speaking'
-                      ? 'Nudge panelist to continue (Shortcut: Space)'
-                      : 'Signal to panelist that you are finished speaking (Shortcut: Space)'
+                    thinkingPauseSeconds > 0
+                      ? 'Resume mic immediately'
+                      : 'Pause mic for 10 seconds to gather your thoughts'
                   }
                 >
-                  <Check className="w-4 h-4 text-[#4F46E5]" strokeWidth={2.25} />
-                  <span>{status === 'speaking' ? 'Continue Panelist' : 'Done Speaking'}</span>
-                  <span className="px-1.5 py-0.5 rounded bg-white border border-[#C7D2FE] font-mono text-[10px] text-[#4F46E5] font-semibold">
-                    Space
+                  <PauseCircle className="w-4 h-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span>
+                    {thinkingPauseSeconds > 0 ? `Paused ${thinkingPauseSeconds}s` : 'Need 10s'}
                   </span>
+                </button>
+              )}
+
+              {/* Repeat Question */}
+              {isCallLive && !panelistSpeaking && Boolean(pinnedQuestion) && (
+                <button
+                  type="button"
+                  onClick={handleRepeatQuestion}
+                  className="h-11 px-3.5 rounded-full border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition flex items-center gap-1.5 cursor-pointer text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5]"
+                  title="Politely ask the panelist to repeat the current question"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span className="hidden sm:inline">Repeat</span>
                 </button>
               )}
 
               {/* Camera On / Off */}
               <button
                 type="button"
+                aria-pressed={isCameraOn}
+                aria-label={isCameraOn ? 'Turn off camera' : 'Turn on camera'}
                 onClick={() => setIsCameraOn((prev) => !prev)}
-                className={`h-11 px-4 rounded-full border transition flex items-center justify-center cursor-pointer ${
+                className={`h-11 min-w-11 px-3.5 rounded-full border transition flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4F46E5] ${
                   !isCameraOn
                     ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#E11D48] hover:bg-[#FFE4E6]'
                     : 'bg-white border-[#E4E4E7] text-[#18181B] hover:bg-[#F4F4F5]'
@@ -1603,61 +1989,21 @@ export default function BoardroomPage() {
                 title={isCameraOn ? 'Turn off camera' : 'Turn on camera'}
               >
                 {isCameraOn ? (
-                  <Video className="w-4 h-4" strokeWidth={1.75} />
+                  <Video className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                 ) : (
-                  <VideoOff className="w-4 h-4" strokeWidth={1.75} />
+                  <VideoOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                 )}
               </button>
-
-              {/* Closed Captions Toggle */}
-              <button
-                type="button"
-                onClick={() => setShowCaptions((prev) => !prev)}
-                className={`h-11 px-4 rounded-full border transition flex items-center justify-center cursor-pointer ${
-                  showCaptions
-                    ? 'bg-[#18181B] border-[#18181B] text-white'
-                    : 'bg-white border-[#E4E4E7] text-[#71717A] hover:bg-[#F4F4F5]'
-                }`}
-                title={showCaptions ? 'Turn off captions' : 'Turn on captions'}
-              >
-                <Subtitles className="w-4 h-4" strokeWidth={1.75} />
-              </button>
-
-              {/* Interrupt / Barge-In Speaker */}
-              <button
-                type="button"
-                onClick={handleBargeIn}
-                className="h-11 px-4 rounded-full border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition flex items-center gap-2 cursor-pointer"
-                title="Interrupt current speaker immediately"
-              >
-                <Hand className="w-4 h-4" strokeWidth={1.75} />
-                <span className="hidden sm:inline text-xs font-semibold">Interrupt</span>
-              </button>
-
-              {/* Next Panelist / Pass Mic (hidden in Single-Seat Drill Mode) */}
-              {!isDrillMode && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = (activeSeat < 4 ? activeSeat + 1 : 1) as PanelSeatId;
-                    handlePassMic(next);
-                  }}
-                  className="h-11 px-4 rounded-full border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] transition flex items-center gap-1.5 cursor-pointer"
-                  title={`Pass mic to Seat ${activeSeat < 4 ? activeSeat + 1 : 1}`}
-                >
-                  <span className="text-xs font-semibold">Pass Mic</span>
-                  <SkipForward className="w-3.5 h-3.5 text-[#71717A]" strokeWidth={1.75} />
-                </button>
-              )}
 
               {/* End Call & View Scorecard */}
               <button
                 type="button"
+                aria-label="End Call"
                 onClick={endInterview}
-                className="bg-[#E11D48] hover:bg-[#BE123C] text-white px-5 h-11 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm transition cursor-pointer"
+                className="bg-[#E11D48] hover:bg-[#BE123C] text-white px-4 h-11 rounded-full text-xs font-semibold flex items-center gap-2 shadow-sm transition cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#E11D48]"
                 title="Conclude interview and generate score report"
               >
-                <PhoneOff className="w-4 h-4" strokeWidth={1.75} />
+                <PhoneOff className="w-4 h-4" strokeWidth={1.75} aria-hidden="true" />
                 <span className="hidden sm:inline">End Call</span>
               </button>
             </>

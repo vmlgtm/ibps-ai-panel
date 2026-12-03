@@ -1,16 +1,15 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import Image from 'next/image';
 import { PanelistConfig } from '@/lib/types';
-import { LiveSessionStatus } from '@/lib/gemini-live-client';
+import { LiveSessionStatus, MicInputMode } from '@/lib/gemini-live-client';
 import {
   ArrowRight,
   Volume2,
   CheckCircle2,
   Clock,
   Edit3,
-  PenLine,
 } from 'lucide-react';
 
 export type PanelistCardVariant = 'spotlight' | 'filmstrip' | 'grid';
@@ -27,7 +26,11 @@ export interface PanelistCardProps {
   filmstripContextState?: string; // 'Up next' | 'Taking notes' | 'Completed turn' | 'Ready'
   questionsAsked?: number;
   questionQuota?: number;
-  noteTakingHint?: string | null;
+  micInputMode?: MicInputMode;
+  isPttActive?: boolean;
+  thinkingPauseSeconds?: number;
+  answerSeconds?: number;
+  getFrequencyBins?: (target: Uint8Array<ArrayBuffer>) => boolean;
 }
 
 const PANEL_ROLE_DETAILS: Record<
@@ -70,8 +73,121 @@ export function PanelistCard({
   filmstripContextState,
   questionsAsked = 0,
   questionQuota = 2,
-  noteTakingHint = null,
+  micInputMode = 'auto',
+  isPttActive = false,
+  thinkingPauseSeconds = 0,
+  answerSeconds,
+  getFrequencyBins,
 }: PanelistCardProps) {
+  const spectrumBarRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const ringInnerRef = useRef<HTMLSpanElement | null>(null);
+  const ringOuterRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    const resetVisuals = () => {
+      for (const bar of spectrumBarRefs.current) {
+        if (bar) bar.style.transform = 'scaleY(0.16)';
+      }
+      if (ringInnerRef.current) {
+        ringInnerRef.current.style.transform = 'scale(1)';
+        ringInnerRef.current.style.opacity = '0.28';
+      }
+      if (ringOuterRef.current) {
+        ringOuterRef.current.style.transform = 'scale(1)';
+        ringOuterRef.current.style.opacity = '0.15';
+      }
+    };
+
+    if (!isActive || !isSpeaking || !getFrequencyBins || variant === 'filmstrip') {
+      resetVisuals();
+      return;
+    }
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (reducedMotion) {
+      for (const bar of spectrumBarRefs.current) {
+        if (bar) bar.style.transform = 'scaleY(0.45)';
+      }
+      if (ringInnerRef.current) {
+        ringInnerRef.current.style.transform = 'scale(1.06)';
+        ringInnerRef.current.style.opacity = '0.4';
+      }
+      if (ringOuterRef.current) {
+        ringOuterRef.current.style.transform = 'scale(1.08)';
+        ringOuterRef.current.style.opacity = '0.2';
+      }
+      return;
+    }
+
+    const freqData = new Uint8Array(new ArrayBuffer(128));
+    const barCount = variant === 'spotlight' ? 12 : 3;
+    const smoothedBars = new Float32Array(barCount).fill(0.16);
+    let smoothedEnergy = 0;
+    let rafId = 0;
+
+    const tick = () => {
+      const playing = getFrequencyBins(freqData);
+      let energySum = 0;
+
+      for (let i = 0; i < barCount; i++) {
+        let raw = 0;
+        if (playing) {
+          if (barCount === 12) {
+            const startBin = 2 + i * 3;
+            const endBin = Math.min(freqData.length - 1, startBin + 3);
+            let peak = 0;
+            for (let b = startBin; b <= endBin; b++) {
+              if (freqData[b] > peak) peak = freqData[b];
+            }
+            raw = Math.pow(peak / 255, 0.82);
+          } else {
+            const ranges: Array<[number, number]> = [
+              [2, 10],
+              [11, 24],
+              [25, 40],
+            ];
+            const [s, e] = ranges[i] || [2, 20];
+            let acc = 0;
+            for (let b = s; b <= e; b++) acc += freqData[b];
+            raw = Math.pow(acc / ((e - s + 1) * 255), 0.8);
+          }
+        }
+        const target = Math.max(0.16, Math.min(1.0, 0.16 + raw * 0.84));
+        smoothedBars[i] = smoothedBars[i] * 0.52 + target * 0.48;
+        energySum += Math.max(0, smoothedBars[i] - 0.16);
+
+        const barEl = spectrumBarRefs.current[i];
+        if (barEl) {
+          barEl.style.transform = `scaleY(${smoothedBars[i].toFixed(3)})`;
+        }
+      }
+
+      const avgEnergy = Math.min(1, energySum / (barCount * 0.65));
+      smoothedEnergy = smoothedEnergy * 0.6 + avgEnergy * 0.4;
+
+      if (ringInnerRef.current) {
+        const innerScale = 1 + smoothedEnergy * 0.34;
+        ringInnerRef.current.style.transform = `scale(${innerScale.toFixed(3)})`;
+        ringInnerRef.current.style.opacity = Math.min(0.85, 0.24 + smoothedEnergy * 0.6).toFixed(2);
+      }
+      if (ringOuterRef.current) {
+        const outerScale = 1 + smoothedEnergy * 0.42;
+        ringOuterRef.current.style.transform = `scale(${outerScale.toFixed(3)})`;
+        ringOuterRef.current.style.opacity = Math.min(0.55, 0.12 + smoothedEnergy * 0.42).toFixed(2);
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      resetVisuals();
+    };
+  }, [getFrequencyBins, isActive, isSpeaking, variant]);
   const details = PANEL_ROLE_DETAILS[panelist.seat] || {
     title: `Panelist · Seat ${panelist.seat}`,
     subtitle: panelist.roleFocus,
@@ -116,13 +232,27 @@ export function PanelistCard({
     dotColor = 'bg-[#0D9488]';
     dotPulse = true;
   } else if (isActive && status === 'speaking') {
-    statusText = 'Listening / preparing reply...';
+    statusText = 'Panelist preparing reply...';
     dotColor = 'bg-[#D97706]';
     dotPulse = true;
   } else if (isActive && (status === 'connected' || status === 'listening')) {
-    statusText = 'Your turn — speak freely, press Space when done';
-    dotColor = 'bg-[#4F46E5]';
-    dotPulse = true;
+    if (thinkingPauseSeconds > 0) {
+      statusText = `Thinking pause · ${thinkingPauseSeconds}s (mic paused)`;
+      dotColor = 'bg-[#D97706]';
+      dotPulse = true;
+    } else if (micInputMode === 'ptt' && isPttActive) {
+      statusText = 'Recording your answer — release Space to send';
+      dotColor = 'bg-[#0D9488]';
+      dotPulse = true;
+    } else if (micInputMode === 'ptt') {
+      statusText = 'Your turn — hold Space or Hold to Speak';
+      dotColor = 'bg-[#4F46E5]';
+      dotPulse = true;
+    } else {
+      statusText = 'Your turn — speak freely, press Space when done';
+      dotColor = 'bg-[#4F46E5]';
+      dotPulse = true;
+    }
   } else if (status === 'completed') {
     statusText = 'Interview concluded';
     dotColor = 'bg-[#71717A]';
@@ -178,14 +308,9 @@ export function PanelistCard({
               {details.shortRole}
             </span>
 
-            {/* Context state pill or Live Note-Taking micro-reaction */}
+            {/* Context state pill */}
             <div className="h-6 flex items-center mt-1">
-              {!isActive && noteTakingHint ? (
-                <div className="text-[11px] text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] px-2 py-0.5 rounded-full flex items-center gap-1.5 transition-all duration-300">
-                  <PenLine className="w-3 h-3 text-[#0D9488] animate-pulse shrink-0" />
-                  <span className="truncate max-w-[150px] text-[10px] font-medium">{noteTakingHint}</span>
-                </div>
-              ) : contextLabel === 'Completed turn' ? (
+              {contextLabel === 'Completed turn' ? (
                 <div className="flex items-center gap-1 text-[10px] text-[#0D9488] font-semibold">
                   <CheckCircle2 className="w-3 h-3 text-[#0D9488]" />
                   <span>Completed turn</span>
@@ -256,9 +381,9 @@ export function PanelistCard({
           />
         </div>
 
-        {/* Top-Right: Pass Mic & State Pill */}
-        <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
-          {canPassMic && (
+        {/* Top-Right: Pass Mic */}
+        {canPassMic && (
+          <div className="absolute top-4 right-4 flex items-center gap-2 z-20">
             <button
               type="button"
               onClick={(e) => {
@@ -271,21 +396,8 @@ export function PanelistCard({
               <span>Next Member</span>
               <ArrowRight className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
             </button>
-          )}
-
-          {/* Active Audio State Pill */}
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-[#E4E4E7] shadow-xs text-xs text-[#18181B]">
-            <span
-              className={`w-2 h-2 rounded-full ${isSpeaking ? 'animate-pulse' : ''}`}
-              style={{
-                backgroundColor: isSpeaking ? '#0D9488' : panelist.accentColor,
-              }}
-            />
-            <span className="font-mono text-[11px] font-medium text-[#52525B]">
-              {isSpeaking ? 'Speaking' : 'Active Speaker'}
-            </span>
           </div>
-        </div>
+        )}
 
         {/* Center: Illustrated Portrait (w-32 h-32) + Concentric Voice Rings */}
         <div className="relative flex flex-col items-center justify-center z-10 my-auto">
@@ -293,20 +405,20 @@ export function PanelistCard({
             {isSpeaking && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <span
-                  className="absolute rounded-3xl border-2 transition-transform duration-75"
+                  ref={ringInnerRef}
+                  className="absolute w-36 h-36 rounded-3xl border-2 will-change-transform"
                   style={{
                     borderColor: panelist.accentColor,
-                    width: `${142 + Math.min(80, audioLevel * 120)}px`,
-                    height: `${142 + Math.min(80, audioLevel * 120)}px`,
-                    opacity: Math.max(0.25, Math.min(0.85, audioLevel * 1.4)),
+                    transform: `scale(${1 + Math.min(0.34, audioLevel * 0.45)})`,
+                    opacity: Math.max(0.24, Math.min(0.85, audioLevel * 1.3)),
                   }}
                 />
                 <span
-                  className="absolute rounded-3xl border-2 transition-transform duration-75"
+                  ref={ringOuterRef}
+                  className="absolute w-44 h-44 rounded-3xl border-2 will-change-transform"
                   style={{
                     borderColor: panelist.accentColor,
-                    width: `${176 + Math.min(100, audioLevel * 150)}px`,
-                    height: `${176 + Math.min(100, audioLevel * 150)}px`,
+                    transform: `scale(${1 + Math.min(0.42, audioLevel * 0.55)})`,
                     opacity: Math.max(0.12, Math.min(0.55, audioLevel * 0.8)),
                   }}
                 />
@@ -340,12 +452,15 @@ export function PanelistCard({
           <div className="flex items-end justify-center gap-1.5 h-8 px-4 py-1 mt-5 rounded-full bg-white/95 backdrop-blur-md border border-[#E4E4E7] shadow-xs">
             {BAR_WEIGHTS.map((weight, i) => {
               const scale = isSpeaking
-                ? Math.max(0.15, Math.min(1.0, 0.15 + audioLevel * weight * 0.85))
-                : 0.15;
+                ? Math.max(0.16, Math.min(1.0, 0.16 + audioLevel * weight * 0.84))
+                : 0.16;
               return (
                 <span
                   key={i}
-                  className="w-1 h-6 rounded-full origin-bottom transition-transform duration-150 ease-out will-change-transform"
+                  ref={(el) => {
+                    spectrumBarRefs.current[i] = el;
+                  }}
+                  className="w-1 h-6 rounded-full origin-bottom will-change-transform"
                   style={{
                     backgroundColor: isSpeaking ? panelist.accentColor : '#D4D4D8',
                     transform: `scaleY(${scale})`,
@@ -365,6 +480,27 @@ export function PanelistCard({
                 }`}
               />
               <span>{statusText}</span>
+              {isActive &&
+                status === 'listening' &&
+                !isSpeaking &&
+                thinkingPauseSeconds <= 0 &&
+                typeof answerSeconds === 'number' && (
+                  <span
+                    className="ml-1 pl-2 border-l border-[#E4E4E7] font-mono text-[11px] font-semibold tabular-nums"
+                    style={{
+                      color:
+                        answerSeconds > 80
+                          ? '#E11D48'
+                          : answerSeconds >= 60
+                          ? '#D97706'
+                          : '#4F46E5',
+                    }}
+                    title="Ideal answer: 30–60s"
+                  >
+                    {Math.floor(answerSeconds / 60)}:
+                    {(answerSeconds % 60).toString().padStart(2, '0')}
+                  </span>
+                )}
             </div>
           </div>
         </div>
@@ -407,14 +543,6 @@ export function PanelistCard({
         borderColor: isActive ? panelist.accentColor : panelist.tileBorder,
       }}
     >
-      {/* Top-Left: Note-Taking Hint if present */}
-      {!isActive && noteTakingHint && (
-        <div className="absolute top-3 left-3 text-[11px] text-[#065F46] bg-white/95 backdrop-blur-md border border-[#A7F3D0] px-2.5 py-1 rounded-full flex items-center gap-1.5 animate-fade-in z-20 shadow-xs">
-          <PenLine className="w-3 h-3 text-[#0D9488] animate-pulse shrink-0" />
-          <span className="truncate max-w-[140px] text-[10px] font-medium">{noteTakingHint}</span>
-        </div>
-      )}
-
       {/* Top-Right: Audio Indicator / Pass Mic Button */}
       <div className="absolute top-3 right-3 flex items-center gap-2 z-20">
         {canPassMic && (
@@ -444,7 +572,10 @@ export function PanelistCard({
                 return (
                   <span
                     key={i}
-                    className="w-1 h-3.5 rounded-full origin-bottom transition-transform duration-150 ease-out will-change-transform"
+                    ref={(el) => {
+                      spectrumBarRefs.current[i] = el;
+                    }}
+                    className="w-1 h-3.5 rounded-full origin-bottom will-change-transform"
                     style={{
                       backgroundColor: panelist.accentColor,
                       transform: `scaleY(${scale})`,
@@ -470,20 +601,20 @@ export function PanelistCard({
         {isActive && isSpeaking && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <span
-              className="absolute rounded-2xl border-2 transition-transform duration-75"
+              ref={ringInnerRef}
+              className="absolute w-24 h-24 md:w-28 md:h-28 rounded-2xl border-2 will-change-transform"
               style={{
                 borderColor: panelist.accentColor,
-                width: `${88 + Math.min(60, audioLevel * 90)}px`,
-                height: `${88 + Math.min(60, audioLevel * 90)}px`,
+                transform: `scale(${1 + Math.min(0.32, audioLevel * 0.4)})`,
                 opacity: Math.max(0.2, Math.min(0.85, audioLevel * 1.2)),
               }}
             />
             <span
-              className="absolute rounded-2xl border-2 transition-transform duration-75"
+              ref={ringOuterRef}
+              className="absolute w-28 h-28 md:w-32 md:h-32 rounded-2xl border-2 will-change-transform"
               style={{
                 borderColor: panelist.accentColor,
-                width: `${114 + Math.min(80, audioLevel * 120)}px`,
-                height: `${114 + Math.min(80, audioLevel * 120)}px`,
+                transform: `scale(${1 + Math.min(0.42, audioLevel * 0.5)})`,
                 opacity: Math.max(0.1, Math.min(0.55, audioLevel * 0.8)),
               }}
             />

@@ -8,6 +8,7 @@ interface WebcamMirrorProps {
   isInterviewActive?: boolean;
   isMicMuted?: boolean;
   candidateAudioLevel?: number;
+  getCandidateAudioLevel?: () => number;
   isCameraOn?: boolean;
   onToggleCamera?: () => void;
   onSnapshotsChange?: (snapshots: string[]) => void;
@@ -19,6 +20,7 @@ export function WebcamMirror({
   isInterviewActive = false,
   isMicMuted = false,
   candidateAudioLevel = 0,
+  getCandidateAudioLevel,
   isCameraOn: externalCameraOn,
   onToggleCamera,
   onSnapshotsChange,
@@ -26,6 +28,7 @@ export function WebcamMirror({
 }: WebcamMirrorProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const micDotRef = useRef<HTMLSpanElement | null>(null);
   const [internalCameraOn, setInternalCameraOn] = useState<boolean>(true);
   const [hasPermission, setHasPermission] = useState<boolean | null>(null);
   const [snapshots, setSnapshots] = useState<string[]>([]);
@@ -131,6 +134,42 @@ export function WebcamMirror({
     };
   }, [isInterviewActive, isCameraActive, hasPermission, captureSnapshot]);
 
+  // 60fps live mic indicator pulsing via ref (zero React re-render overhead)
+  useEffect(() => {
+    const dot = micDotRef.current;
+    if (!dot) return;
+
+    if (!isInterviewActive || isMicMuted || !getCandidateAudioLevel) {
+      dot.style.transform = 'scale(1)';
+      dot.style.opacity = '0.45';
+      return;
+    }
+
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion) {
+      dot.style.transform = 'scale(1)';
+      dot.style.opacity = '0.85';
+      return;
+    }
+
+    let rafId = 0;
+    const tick = () => {
+      const level = getCandidateAudioLevel();
+      if (micDotRef.current) {
+        micDotRef.current.style.transform = `scale(${(1 + Math.min(1.2, level * 2)).toFixed(3)})`;
+        micDotRef.current.style.opacity = level > 0.05 ? '1' : '0.45';
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+    };
+  }, [getCandidateAudioLevel, isInterviewActive, isMicMuted]);
+
   const handleToggle = () => {
     if (onToggleCamera) {
       onToggleCamera();
@@ -205,7 +244,8 @@ export function WebcamMirror({
           <MicOff className="w-3 h-3 text-[#E11D48] shrink-0" strokeWidth={1.75} />
         ) : (
           <span
-            className="w-1.5 h-1.5 rounded-full bg-[#4F46E5] shrink-0 transition-transform duration-75"
+            ref={micDotRef}
+            className="w-1.5 h-1.5 rounded-full bg-[#4F46E5] shrink-0 will-change-transform"
             style={{
               transform: `scale(${1 + Math.min(1.2, candidateAudioLevel * 2)})`,
               opacity: candidateAudioLevel > 0.05 ? 1 : 0.45,

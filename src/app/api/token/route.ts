@@ -309,7 +309,7 @@ export async function POST(request: Request) {
       });
       const authToken = await ephemeralClient.authTokens.create({
         config: {
-          uses: isDrill ? 3 : 8,
+          uses: isDrill ? 8 : 16,
           expireTime,
           newSessionExpireTime,
         },

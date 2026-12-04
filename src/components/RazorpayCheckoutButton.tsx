@@ -3,8 +3,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { ArrowRight, CheckCircle2, Loader2, RefreshCw, X } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
 import { authClient } from '@/lib/auth/client';
+import { useAccount } from '@/components/AccountProvider';
 
 const PENDING_UPI_STORAGE_KEY = 'merit_pending_upi_checkout';
 const PENDING_UPI_TTL_MS = 30 * 60 * 1000;
@@ -169,9 +170,28 @@ export function PricingCheckoutNotice() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const checkoutPack = searchParams.get('checkout');
+  const { account, hasPaidCredits, refreshAccount } = useAccount();
   const [pendingUpi, setPendingUpi] = useState<PendingUpiCheckout | null>(null);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const profile = account?.profile;
+  const fullMocks = profile?.fullMockCredits ?? 0;
+  const drills = profile?.drillCredits ?? 0;
+  const hasStackableCredits = Boolean(
+    profile && (hasPaidCredits || (profile.isPaid && drills > 0) || drills > 1)
+  );
+  const expiryDateLabel = (() => {
+    if (!hasPaidCredits || !profile?.creditsExpiresAt) return null;
+    const d = new Date(profile.creditsExpiresAt);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'Asia/Kolkata',
+    });
+  })();
 
   const checkPendingPayment = useCallback(
     async (target: PendingUpiCheckout, showSyncMessage: boolean) => {
@@ -199,6 +219,7 @@ export function PricingCheckoutNotice() {
         if (data.status === 'paid') {
           clearPendingUpiCheckout();
           setPendingUpi(null);
+          void refreshAccount();
           router.push(
             `/account?payment=success&pack=${target.packId}&paymentId=${encodeURIComponent(
               data.paymentId || ''
@@ -237,7 +258,7 @@ export function PricingCheckoutNotice() {
         setCheckingStatus(false);
       }
     },
-    [router]
+    [refreshAccount, router]
   );
 
   useEffect(() => {
@@ -337,6 +358,38 @@ export function PricingCheckoutNotice() {
           </span>
         </div>
       )}
+
+      {hasStackableCredits && (
+        <div className="rounded-2xl border border-[#CCFBF1] bg-[#F0FDFA] px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-[#134E4A]">
+          <div className="flex items-start gap-2.5">
+            <Sparkles className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" strokeWidth={1.75} />
+            <div className="space-y-0.5">
+              <p className="font-semibold text-[#115E59]">
+                You currently have{' '}
+                <span className="font-mono">
+                  {fullMocks} Full {fullMocks === 1 ? 'Mock' : 'Mocks'}
+                </span>{' '}
+                and{' '}
+                <span className="font-mono">
+                  {drills} {drills === 1 ? 'Drill' : 'Drills'}
+                </span>{' '}
+                remaining
+                {expiryDateLabel ? ` (valid until ${expiryDateLabel})` : ''}.
+              </p>
+              <p className="text-[#0F766E]">
+                Any additional pack stacks onto your existing credits and extends validity by 60 days.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 self-start sm:self-center rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
+          >
+            <span>Go to Interview Board</span>
+            <ArrowRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+          </Link>
+        </div>
+      )}
     </div>
   );
 }
@@ -352,6 +405,7 @@ export function RazorpayCheckoutButton({
 }) {
   const router = useRouter();
   const { data: session } = authClient.useSession();
+  const { refreshAccount } = useAccount();
   const [status, setStatus] = useState<'idle' | 'creating' | 'verifying'>('idle');
   const [error, setError] = useState<string | null>(null);
 
@@ -451,6 +505,7 @@ export function RazorpayCheckoutButton({
             }
 
             clearPendingUpiCheckout();
+            void refreshAccount();
             router.push(
               `/account?payment=success&pack=${packId}&paymentId=${encodeURIComponent(
                 response.razorpay_payment_id

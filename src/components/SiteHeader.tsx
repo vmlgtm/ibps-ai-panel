@@ -2,10 +2,11 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { Menu, X, ArrowRight, LogOut, User } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import { Menu, X, ArrowRight, LogOut, User, CreditCard } from 'lucide-react';
 import { SITE_CONFIG } from '@/lib/site-config';
 import { AuthNavButton } from '@/components/AuthNavButton';
+import { useAccount } from '@/components/AccountProvider';
 import { authClient } from '@/lib/auth/client';
 
 interface SiteHeaderProps {
@@ -19,8 +20,10 @@ export function SiteHeader({
   showStartCta = true,
   mobileMenuExtra,
 }: SiteHeaderProps) {
+  const pathname = usePathname();
   const router = useRouter();
   const { data: session } = authClient.useSession();
+  const { account, hasPaidCredits } = useAccount();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const closeMenu = () => setMobileMenuOpen(false);
@@ -29,6 +32,31 @@ export function SiteHeader({
     closeMenu();
     await authClient.signOut();
     router.refresh();
+  };
+
+  const fullMocks = account?.profile?.fullMockCredits ?? 0;
+  const drills = account?.profile?.drillCredits ?? 0;
+  const creditsLabel =
+    drills > 0
+      ? `${fullMocks} ${fullMocks === 1 ? 'Mock' : 'Mocks'} · ${drills} ${drills === 1 ? 'Drill' : 'Drills'}`
+      : `${fullMocks} ${fullMocks === 1 ? 'Mock' : 'Mocks'}`;
+
+  const navLinkClass = (href: string) => {
+    const active = pathname === href;
+    return `px-2.5 py-1.5 rounded-lg transition-colors ${
+      active
+        ? 'bg-[#F4F4F5] text-[#18181B] font-semibold'
+        : 'text-[#52525B] hover:text-[#18181B] font-medium hover:bg-[#F4F4F5]'
+    }`;
+  };
+
+  const mobileLinkClass = (href: string) => {
+    const active = pathname === href;
+    return `min-h-11 px-3 rounded-xl flex items-center justify-between text-sm transition-colors ${
+      active
+        ? 'bg-[#F4F4F5] text-[#18181B] font-semibold'
+        : 'text-[#18181B] font-medium hover:bg-[#F4F4F5]'
+    }`;
   };
 
   return (
@@ -49,43 +77,52 @@ export function SiteHeader({
           </span>
         </Link>
 
-        {/* Desktop Navigation */}
-        {rightSlot ? (
-          <div className="hidden sm:flex items-center gap-2">
-            {rightSlot}
-            <AuthNavButton />
-          </div>
-        ) : (
-          <nav aria-label="Primary" className="hidden sm:flex items-center gap-2 sm:gap-3 text-xs">
-            <Link
-              href="/"
-              className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors px-2.5 py-1.5 rounded-lg hover:bg-[#F4F4F5]"
-            >
-              Practice
-            </Link>
-            <Link
-              href="/pricing"
-              className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors px-2.5 py-1.5 rounded-lg hover:bg-[#F4F4F5]"
-            >
+        {/* Unified Desktop Navigation */}
+        <nav aria-label="Primary" className="hidden sm:flex items-center gap-1.5 text-xs">
+          <Link href="/" className={navLinkClass('/')}>
+            Practice
+          </Link>
+
+          {!hasPaidCredits && (
+            <Link href="/pricing" className={navLinkClass('/pricing')}>
               Pricing
             </Link>
-            <Link
-              href="/contact"
-              className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors px-2.5 py-1.5 rounded-lg hover:bg-[#F4F4F5]"
-            >
+          )}
+
+          {!rightSlot && (
+            <Link href="/contact" className={navLinkClass('/contact')}>
               Contact
             </Link>
+          )}
+
+          {rightSlot && (
+            <div className="flex items-center gap-1">{rightSlot}</div>
+          )}
+
+          {hasPaidCredits && (
+            <Link
+              href="/account"
+              title="View your credits and receipts"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 border border-[#CCFBF1] text-[#0F766E] text-[11px] font-mono font-semibold transition-colors whitespace-nowrap ml-0.5"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" aria-hidden="true" />
+              <span>{creditsLabel}</span>
+            </Link>
+          )}
+
+          <div className="pl-1">
             <AuthNavButton />
-            {showStartCta && (
-              <Link
-                href="/"
-                className="px-3.5 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold shadow-[0_2px_0_#000] active:translate-y-0.5 transition"
-              >
-                Start Practice
-              </Link>
-            )}
-          </nav>
-        )}
+          </div>
+
+          {showStartCta && (
+            <Link
+              href="/"
+              className="ml-1 px-3.5 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold shadow-[0_2px_0_#000] active:translate-y-0.5 transition whitespace-nowrap"
+            >
+              Start Practice
+            </Link>
+          )}
+        </nav>
 
         {/* Mobile Compact Bar + Hamburger */}
         <div className="flex sm:hidden items-center gap-2 shrink-0">
@@ -112,25 +149,32 @@ export function SiteHeader({
           aria-label="Mobile navigation"
           className="sm:hidden border-t border-[#F4F4F5] bg-white px-4 py-3 space-y-1.5 shadow-lg animate-fade-in"
         >
-          <Link
-            href="/"
-            onClick={closeMenu}
-            className="min-h-11 px-3 rounded-xl flex items-center justify-between text-sm font-medium text-[#18181B] hover:bg-[#F4F4F5] transition-colors"
-          >
+          {hasPaidCredits && (
+            <Link
+              href="/account"
+              onClick={closeMenu}
+              className="mb-1 px-3 py-2.5 rounded-xl bg-[#F0FDFA] border border-[#CCFBF1] flex items-center justify-between text-xs font-mono font-semibold text-[#0F766E]"
+            >
+              <span className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#0D9488]" aria-hidden="true" />
+                <span>{creditsLabel}</span>
+              </span>
+              <span className="font-sans text-[11px] font-medium">View Account →</span>
+            </Link>
+          )}
+
+          <Link href="/" onClick={closeMenu} className={mobileLinkClass('/')}>
             <span>Practice Board</span>
           </Link>
-          <Link
-            href="/pricing"
-            onClick={closeMenu}
-            className="min-h-11 px-3 rounded-xl flex items-center justify-between text-sm font-medium text-[#18181B] hover:bg-[#F4F4F5] transition-colors"
-          >
-            <span>Pricing &amp; Packs</span>
+
+          <Link href="/pricing" onClick={closeMenu} className={mobileLinkClass('/pricing')}>
+            <span className="flex items-center gap-2">
+              {hasPaidCredits && <CreditCard className="w-4 h-4 text-[#0D9488]" strokeWidth={1.75} />}
+              <span>{hasPaidCredits ? 'Top up Credits' : 'Pricing & Packs'}</span>
+            </span>
           </Link>
-          <Link
-            href="/contact"
-            onClick={closeMenu}
-            className="min-h-11 px-3 rounded-xl flex items-center justify-between text-sm font-medium text-[#18181B] hover:bg-[#F4F4F5] transition-colors"
-          >
+
+          <Link href="/contact" onClick={closeMenu} className={mobileLinkClass('/contact')}>
             <span>Contact &amp; Support</span>
           </Link>
 
@@ -145,10 +189,12 @@ export function SiteHeader({
               <Link
                 href="/account"
                 onClick={closeMenu}
-                className="min-h-11 px-3 rounded-xl flex items-center gap-2 text-sm font-medium text-[#18181B] hover:bg-[#F4F4F5] transition-colors"
+                className={mobileLinkClass('/account')}
               >
-                <User className="w-4 h-4 text-[#4F46E5]" strokeWidth={1.75} />
-                <span>My Account &amp; Credits</span>
+                <span className="flex items-center gap-2">
+                  <User className="w-4 h-4 text-[#4F46E5]" strokeWidth={1.75} />
+                  <span>My Account &amp; DAF</span>
+                </span>
               </Link>
               <button
                 type="button"

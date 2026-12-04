@@ -37,6 +37,25 @@ export interface CandidateProfile {
   drillSeat?: PanelSeatId | null;
 }
 
+export const EMPTY_CANDIDATE_PROFILE: CandidateProfile = {
+  name: '',
+  degree: '',
+  stream: '',
+  graduationYear: '',
+  hometown: '',
+  state: '',
+  careerStatus: 'fresher',
+  gapOrWorkDetails: '',
+  hobbies: '',
+  languagePref: 'english',
+  sessionMode: 'full',
+  targetExam: 'IBPS PO',
+  preferredBank: '',
+  includeCurrentAffairs: true,
+  boardTemperament: 'standard',
+  drillSeat: null,
+};
+
 export interface PanelistConfig {
   seat: PanelSeatId;
   name: string;

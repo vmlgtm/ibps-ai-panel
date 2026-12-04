@@ -1,15 +1,22 @@
 'use client';
 
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
+import { CandidateAvatar } from '@/components/CandidateAvatar';
+import {
+  AccountData,
+  isDafComplete,
+  useAccount,
+} from '@/components/AccountProvider';
 import { authClient } from '@/lib/auth/client';
 import { PSU_BANK_OPTIONS } from '@/lib/rbi-factsheet';
 import { PRICING_PACKS } from '@/lib/site-config';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowRight,
   Award,
   CheckCircle2,
@@ -19,48 +26,6 @@ import {
   Save,
   Sparkles,
 } from 'lucide-react';
-
-interface AccountResponse {
-  user: {
-    id: string;
-    email: string;
-    name: string | null;
-    image: string | null;
-  };
-  profile: {
-    userId: string;
-    fullName: string | null;
-    degree: string | null;
-    stream: string | null;
-    graduationYear: string | null;
-    hometown: string | null;
-    state: string | null;
-    targetExam: string | null;
-    preferredBank: string | null;
-    drillCredits: number;
-    fullMockCredits: number;
-    creditsExpiresAt?: string | null;
-  } | null;
-  attempts: Array<{
-    id: string;
-    targetExam: string;
-    sessionMode: string;
-    drillSeat: number | null;
-    overallScore: number;
-    verdict: string;
-    createdAt: string;
-  }>;
-  orders?: Array<{
-    id: string;
-    packId: string;
-    amountPaise: number;
-    currency: string;
-    razorpayOrderId: string;
-    razorpayPaymentId: string | null;
-    creditedAt: string | null;
-    createdAt: string;
-  }>;
-}
 
 function getPackLabel(packId: string): string {
   return PRICING_PACKS.find((p) => p.id === packId)?.name ?? packId;
@@ -78,7 +43,13 @@ function formatIndianDate(value: string | null | undefined): string | null {
   });
 }
 
-function PaymentSuccessBanner() {
+function PaymentSuccessBanner({
+  hasSavedDaf,
+  onFocusDaf,
+}: {
+  hasSavedDaf: boolean;
+  onFocusDaf: () => void;
+}) {
   const searchParams = useSearchParams();
   if (searchParams.get('payment') !== 'success') return null;
 
@@ -92,7 +63,9 @@ function PaymentSuccessBanner() {
         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
         <div className="space-y-0.5">
           <p className="font-semibold text-emerald-950">
-            Payment successful — {packName} credits added to your account!
+            {hasSavedDaf
+              ? `Payment successful — ${packName} credits added to your account!`
+              : `Payment successful — ${packName} credits added! Fill your 30-second DAF below so the panel tailors questions to your background.`}
           </p>
           {paymentId && (
             <p className="text-emerald-800">
@@ -101,20 +74,32 @@ function PaymentSuccessBanner() {
           )}
         </div>
       </div>
-      <Link
-        href="/"
-        className="inline-flex items-center gap-1.5 self-start sm:self-center rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
-      >
-        <span>Start Practice Interview</span>
-        <ArrowRight className="w-3.5 h-3.5" />
-      </Link>
+      {hasSavedDaf ? (
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 self-start sm:self-center rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0"
+        >
+          <span>Start Practice Interview</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
+      ) : (
+        <button
+          type="button"
+          onClick={onFocusDaf}
+          className="inline-flex items-center gap-1.5 self-start sm:self-center rounded-xl bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white transition-colors shrink-0 cursor-pointer"
+        >
+          <span>Complete DAF Below</span>
+          <ArrowDown className="w-3.5 h-3.5" />
+        </button>
+      )}
     </div>
   );
 }
 
 export default function AccountPage() {
   const router = useRouter();
-  const [data, setData] = useState<AccountResponse | null>(null);
+  const { updateProfileOptimistic } = useAccount();
+  const [data, setData] = useState<AccountData | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -129,6 +114,29 @@ export default function AccountPage() {
   const [stateName, setStateName] = useState('');
   const [targetExam, setTargetExam] = useState<'IBPS PO' | 'SBI PO'>('IBPS PO');
   const [preferredBank, setPreferredBank] = useState('');
+  const [careerStatus, setCareerStatus] = useState<'fresher' | 'gap' | 'working'>('fresher');
+  const [gapOrWorkDetails, setGapOrWorkDetails] = useState('');
+  const [hobbies, setHobbies] = useState('');
+
+  const dafFormRef = useRef<HTMLFormElement | null>(null);
+  const fullNameInputRef = useRef<HTMLInputElement | null>(null);
+  const degreeInputRef = useRef<HTMLInputElement | null>(null);
+  const hometownInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFocusDaf = useCallback(() => {
+    dafFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => {
+      if (!fullName.trim()) {
+        fullNameInputRef.current?.focus();
+      } else if (!degree.trim()) {
+        degreeInputRef.current?.focus();
+      } else if (!hometown.trim()) {
+        hometownInputRef.current?.focus();
+      } else {
+        degreeInputRef.current?.focus();
+      }
+    }, 250);
+  }, [degree, fullName, hometown]);
 
   useEffect(() => {
     let active = true;
@@ -142,10 +150,11 @@ export default function AccountPage() {
         if (!res.ok) {
           throw new Error('Failed to load account');
         }
-        const json = (await res.json()) as AccountResponse;
+        const json = (await res.json()) as AccountData;
         if (!active) return;
         setData(json);
         if (json.profile) {
+          updateProfileOptimistic(json.profile);
           setFullName(json.profile.fullName || json.user.name || '');
           setDegree(json.profile.degree || '');
           setStream(json.profile.stream || '');
@@ -154,6 +163,13 @@ export default function AccountPage() {
           setStateName(json.profile.state || '');
           setTargetExam(json.profile.targetExam === 'SBI PO' ? 'SBI PO' : 'IBPS PO');
           setPreferredBank(json.profile.preferredBank || '');
+          setCareerStatus(
+            json.profile.careerStatus === 'gap' || json.profile.careerStatus === 'working'
+              ? json.profile.careerStatus
+              : 'fresher'
+          );
+          setGapOrWorkDetails(json.profile.gapOrWorkDetails || '');
+          setHobbies(json.profile.hobbies || '');
           const expiresAt = json.profile.creditsExpiresAt;
           if (expiresAt && new Date(expiresAt).getTime() > Date.now()) {
             setCreditsExpiryLabel(formatIndianDate(expiresAt));
@@ -173,7 +189,7 @@ export default function AccountPage() {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, [router, updateProfileOptimistic]);
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,6 +209,9 @@ export default function AccountPage() {
           state: stateName,
           targetExam,
           preferredBank,
+          careerStatus,
+          gapOrWorkDetails,
+          hobbies,
         }),
       });
       if (!res.ok) {
@@ -201,6 +220,9 @@ export default function AccountPage() {
       }
       const updated = await res.json();
       setData((prev) => (prev ? { ...prev, profile: updated.profile } : prev));
+      if (updated.profile) {
+        updateProfileOptimistic(updated.profile);
+      }
       setSavedNotice('Candidate DAF profile saved.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save profile');
@@ -215,13 +237,15 @@ export default function AccountPage() {
     router.refresh();
   };
 
+  const dafComplete = isDafComplete(data?.profile);
+
   return (
     <div className="min-h-screen bg-white text-[#18181B] flex flex-col">
-      <SiteHeader />
+      <SiteHeader showStartCta={false} />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
         <Suspense fallback={null}>
-          <PaymentSuccessBanner />
+          <PaymentSuccessBanner hasSavedDaf={dafComplete} onFocusDaf={handleFocusDaf} />
         </Suspense>
         {loading ? (
           <div className="rounded-2xl border border-[#E4E4E7] p-10 flex items-center justify-center gap-2 text-sm text-[#52525B]">
@@ -231,14 +255,17 @@ export default function AccountPage() {
         ) : (
           <>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-[#E4E4E7] bg-[#FAFAFA] p-5">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wider text-[#71717A]">
-                  Candidate Account
-                </p>
-                <h1 className="font-display text-2xl font-bold text-[#18181B] mt-0.5">
-                  {data?.user.name || data?.user.email}
-                </h1>
-                <p className="text-xs text-[#52525B]">{data?.user.email}</p>
+              <div className="flex items-center gap-3.5">
+                <CandidateAvatar size="lg" incompleteDot={!dafComplete} />
+                <div>
+                  <p className="text-xs font-medium uppercase tracking-wider text-[#71717A]">
+                    Candidate Account
+                  </p>
+                  <h1 className="font-display text-2xl font-bold text-[#18181B] mt-0.5">
+                    {data?.profile?.fullName || data?.user.name || data?.user.email}
+                  </h1>
+                  <p className="text-xs text-[#52525B]">{data?.user.email}</p>
+                </div>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 <Link
@@ -304,20 +331,38 @@ export default function AccountPage() {
             )}
 
             {savedNotice && (
-              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{savedNotice}</span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{savedNotice}</span>
+                </span>
+                <Link
+                  href="/"
+                  className="inline-flex items-center gap-1.5 self-start sm:self-center rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white transition-colors shrink-0"
+                >
+                  <span>Start Practice Interview</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
               </div>
             )}
 
             <form
+              id="daf-form"
+              ref={dafFormRef}
               onSubmit={handleSaveProfile}
-              className="rounded-2xl border border-[#E4E4E7] p-5 sm:p-6 space-y-4 bg-white"
+              className="rounded-2xl border border-[#E4E4E7] p-5 sm:p-6 space-y-4 bg-white scroll-mt-20"
             >
               <div>
-                <h2 className="font-display text-lg font-bold text-[#18181B]">
-                  Saved Candidate DAF Profile
-                </h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-lg font-bold text-[#18181B]">
+                    Saved Candidate DAF Profile
+                  </h2>
+                  {!dafComplete && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#FEFCE8] border border-[#FDE68A] text-[10px] font-semibold text-[#B45309]">
+                      Incomplete
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-[#52525B]">
                   Saved to your account so your details carry over across practice sessions.
                 </p>
@@ -329,6 +374,7 @@ export default function AccountPage() {
                     Full Name
                   </label>
                   <input
+                    ref={fullNameInputRef}
                     type="text"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
@@ -358,6 +404,7 @@ export default function AccountPage() {
                     Degree
                   </label>
                   <input
+                    ref={degreeInputRef}
                     type="text"
                     value={degree}
                     onChange={(e) => setDegree(e.target.value)}
@@ -415,6 +462,7 @@ export default function AccountPage() {
                     Hometown / District
                   </label>
                   <input
+                    ref={hometownInputRef}
                     type="text"
                     value={hometown}
                     onChange={(e) => setHometown(e.target.value)}
@@ -432,6 +480,60 @@ export default function AccountPage() {
                     value={stateName}
                     onChange={(e) => setStateName(e.target.value)}
                     placeholder="e.g. Uttar Pradesh"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[#3F3F46]">
+                    Experience Status
+                  </label>
+                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#FAFAFA] border border-[#E4E4E7] rounded-xl h-10 items-center">
+                    {(
+                      [
+                        { id: 'fresher', label: 'Fresher' },
+                        { id: 'gap', label: 'Gap year' },
+                        { id: 'working', label: 'Working' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setCareerStatus(item.id)}
+                        className={`h-full text-xs rounded-lg transition-colors cursor-pointer ${
+                          careerStatus === item.id
+                            ? 'bg-white text-[#4F46E5] font-semibold shadow-2xs border border-[#C7D2FE]'
+                            : 'text-[#52525B] hover:text-[#18181B]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium text-[#3F3F46]">
+                    Work or Gap Year Details
+                  </label>
+                  <input
+                    type="text"
+                    value={gapOrWorkDetails}
+                    onChange={(e) => setGapOrWorkDetails(e.target.value)}
+                    placeholder="e.g. 1-year preparation / 2 yrs IT Analyst"
+                    className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1 sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#3F3F46]">
+                    Hobbies &amp; Interests
+                  </label>
+                  <input
+                    type="text"
+                    value={hobbies}
+                    onChange={(e) => setHobbies(e.target.value)}
+                    placeholder="e.g. Chess, reading financial news, cricket"
                     className="w-full rounded-xl border border-[#E4E4E7] px-3 py-2 text-base sm:text-sm focus:border-[#4F46E5] focus:outline-none"
                   />
                 </div>

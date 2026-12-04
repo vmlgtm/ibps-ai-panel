@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -8,19 +8,23 @@ import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner';
 import {
+  mapAccountProfileToCandidateProfile,
+  useAccount,
+} from '@/components/AccountProvider';
+import { authClient } from '@/lib/auth/client';
+import {
+  getActiveSessionItem,
   removeActiveSessionItem,
   setActiveSessionItem,
 } from '@/lib/session-storage';
 import {
   CandidateProfile,
+  EMPTY_CANDIDATE_PROFILE,
   PanelSeatId,
   PastAttemptSummary,
   PreInterviewDossier,
 } from '@/lib/types';
-import {
-  PSU_BANK_OPTIONS,
-  SAMPLE_PROFILES,
-} from '@/lib/rbi-factsheet';
+import { PSU_BANK_OPTIONS } from '@/lib/rbi-factsheet';
 import { PANELISTS, PANELISTS_BY_SEAT } from '@/lib/panelists';
 import {
   clearAttemptHistory,
@@ -50,15 +54,28 @@ import {
   Trash2,
   ShieldAlert,
   RotateCcw,
+  Save,
 } from 'lucide-react';
 
 const IS_DEV = process.env.NODE_ENV === 'development';
 
 export default function HomePage() {
   const router = useRouter();
+  const { data: session, isPending: sessionPending } = authClient.useSession();
+  const {
+    account,
+    loading: accountLoading,
+    hasSavedDaf,
+    updateProfileOptimistic,
+  } = useAccount();
 
   // Candidate Profile State
-  const [profile, setProfile] = useState<CandidateProfile>(SAMPLE_PROFILES[0]);
+  const [profile, setProfile] = useState<CandidateProfile>(EMPTY_CANDIDATE_PROFILE);
+  const [savingDaf, setSavingDaf] = useState(false);
+  const [dafSavedNotice, setDafSavedNotice] = useState<string | null>(null);
+  const hydratedUserIdRef = useRef<string | null>(null);
+  const hydratedGuestRef = useRef<boolean>(false);
+  const pendingDrillSeatRef = useRef<PanelSeatId | null>(null);
 
   // Progressive Disclosure Drawers
   const [showDafDrawer, setShowDafDrawer] = useState(false);
@@ -124,6 +141,7 @@ export default function HomePage() {
       if (pendingDrill) {
         const seatNum = Number(pendingDrill);
         if (seatNum >= 1 && seatNum <= 4) {
+          pendingDrillSeatRef.current = seatNum as PanelSeatId;
           setProfile((prev) => ({ ...prev, drillSeat: seatNum as PanelSeatId }));
         }
       }
@@ -134,6 +152,118 @@ export default function HomePage() {
       setPreparationStep('');
     };
   }, []);
+
+  // Hydrate candidate profile from saved account DAF (when signed in) or active draft (when guest)
+  useEffect(() => {
+    if (sessionPending) return;
+
+    const userId = session?.user?.id ?? null;
+
+    if (userId) {
+      if (accountLoading || !account || account.user.id !== userId) {
+        return;
+      }
+      if (hydratedUserIdRef.current === userId) {
+        return;
+      }
+      hydratedUserIdRef.current = userId;
+      hydratedGuestRef.current = false;
+
+      const mapped = mapAccountProfileToCandidateProfile(
+        account.profile,
+        account.user.name || session?.user?.name
+      );
+
+      queueMicrotask(() => {
+        setProfile((prev) => ({
+          ...mapped,
+          drillSeat: prev.drillSeat ?? pendingDrillSeatRef.current ?? null,
+        }));
+        if (!hasSavedDaf) {
+          setShowDafDrawer(true);
+        }
+      });
+      return;
+    }
+
+    hydratedUserIdRef.current = null;
+    if (hydratedGuestRef.current) return;
+    hydratedGuestRef.current = true;
+
+    const savedDraft = getActiveSessionItem('ibps_candidate_profile');
+    if (savedDraft) {
+      try {
+        const parsed = JSON.parse(savedDraft) as Partial<CandidateProfile>;
+        if (parsed && typeof parsed === 'object') {
+          queueMicrotask(() => {
+            setProfile((prev) => ({
+              ...EMPTY_CANDIDATE_PROFILE,
+              ...parsed,
+              drillSeat: prev.drillSeat ?? pendingDrillSeatRef.current ?? parsed.drillSeat ?? null,
+            }));
+          });
+        }
+      } catch {
+        // Ignore malformed draft
+      }
+    }
+  }, [sessionPending, session?.user?.id, session?.user?.name, account, accountLoading, hasSavedDaf]);
+
+  const syncProfileToAccount = useCallback(
+    async (targetProfile: CandidateProfile): Promise<boolean> => {
+      if (!session?.user) return false;
+      try {
+        const res = await fetch('/api/account', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName: targetProfile.name,
+            degree: targetProfile.degree,
+            stream: targetProfile.stream,
+            graduationYear: targetProfile.graduationYear,
+            hometown: targetProfile.hometown,
+            state: targetProfile.state,
+            targetExam: targetProfile.targetExam,
+            preferredBank: targetProfile.preferredBank,
+            careerStatus: targetProfile.careerStatus,
+            gapOrWorkDetails: targetProfile.gapOrWorkDetails,
+            hobbies: targetProfile.hobbies,
+            resumeHighlights: targetProfile.resumeHighlights,
+            languagePref: targetProfile.languagePref,
+            sessionMode: targetProfile.sessionMode,
+            boardTemperament: targetProfile.boardTemperament,
+          }),
+        });
+        if (!res.ok) return false;
+        const json = await res.json().catch(() => null);
+        if (json?.profile) {
+          updateProfileOptimistic(json.profile);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [session?.user, updateProfileOptimistic]
+  );
+
+  const handleSaveDaf = async () => {
+    setDafSavedNotice(null);
+    setActiveSessionItem('ibps_candidate_profile', JSON.stringify(profile));
+    if (!session?.user) {
+      setDafSavedNotice('Saved on this device');
+      setTimeout(() => setDafSavedNotice(null), 2500);
+      return;
+    }
+    setSavingDaf(true);
+    try {
+      const ok = await syncProfileToAccount(profile);
+      setDafSavedNotice(ok ? 'Saved to your account' : 'Could not sync right now');
+      setTimeout(() => setDafSavedNotice(null), 2500);
+    } finally {
+      setSavingDaf(false);
+    }
+  };
 
   const weaknessProfile = React.useMemo(
     () => deriveWeaknessProfile(attemptHistory),
@@ -181,10 +311,6 @@ export default function HomePage() {
     setApiKeyModalOpen(false);
   };
 
-  const handleApplyPreset = (preset: CandidateProfile) => {
-    setProfile(preset);
-  };
-
   const handleAutoFillFromResume = async () => {
     if (!resumeText.trim()) {
       setResumeError('Please paste your resume or biographical summary first.');
@@ -223,11 +349,16 @@ export default function HomePage() {
 
       const data = await res.json();
       if (data.extractedProfile) {
-        setProfile((prev) => ({
-          ...prev,
+        const nextProfile: CandidateProfile = {
+          ...profile,
           ...data.extractedProfile,
-          resumeHighlights: data.resumeHighlights || prev.resumeHighlights,
-        }));
+          resumeHighlights: data.resumeHighlights || profile.resumeHighlights,
+        };
+        setProfile(nextProfile);
+        setActiveSessionItem('ibps_candidate_profile', JSON.stringify(nextProfile));
+        if (session?.user) {
+          void syncProfileToAccount(nextProfile);
+        }
         setResumeParseSuccess(true);
       }
     } catch (err: unknown) {
@@ -262,6 +393,9 @@ export default function HomePage() {
       removeActiveSessionItem('ibps_transcript');
       removeActiveSessionItem('ibps_webcam_snapshots');
       setActiveSessionItem('ibps_candidate_profile', JSON.stringify(profile));
+      if (session?.user) {
+        void syncProfileToAccount(profile);
+      }
 
       setPreparationStep('Panelists reviewing profile & generating dossier...');
 
@@ -313,11 +447,8 @@ export default function HomePage() {
     }
   };
 
-  const isPresetActive = (sample: CandidateProfile) => {
-    return profile.name === sample.name && profile.degree === sample.degree;
-  };
-
   const selectedPanelist = profile.drillSeat ? PANELISTS_BY_SEAT[profile.drillSeat] : null;
+  const hasDafDetails = Boolean(profile.degree.trim() && profile.hometown.trim());
 
   return (
     <div
@@ -387,19 +518,12 @@ export default function HomePage() {
         )}
         rightSlot={
           <>
-            <Link
-              href="/pricing"
-              className="px-2.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors"
-            >
-              Pricing
-            </Link>
-
             <button
               type="button"
               onClick={() => setHistoryModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] text-xs font-medium transition-colors cursor-pointer"
             >
-              <History className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+              <History className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>History</span>
               {attemptHistory.length > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-[#EEF2FF] text-[10px] font-mono font-semibold text-[#4F46E5]">
@@ -411,9 +535,9 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setCheatSheetOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-medium transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] text-xs font-medium transition-colors cursor-pointer"
             >
-              <BookOpen className="w-3.5 h-3.5 text-[#52525B]" strokeWidth={1.75} />
+              <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span className="hidden sm:inline">RBI Ref</span>
               <span className="sm:hidden">Ref</span>
             </button>
@@ -424,7 +548,7 @@ export default function HomePage() {
                 onClick={() => setApiKeyModalOpen(true)}
                 aria-label="Gemini API key settings"
                 title={geminiApiKey ? 'Custom Gemini API Key active' : 'Configure custom Gemini API key'}
-                className="relative p-2 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] transition-colors cursor-pointer"
+                className="relative p-1.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
               >
                 <Key className="w-3.5 h-3.5" strokeWidth={1.75} />
                 {geminiApiKey && (
@@ -613,19 +737,33 @@ export default function HomePage() {
             {/* Calm Progressive Disclosure Row: Summary Chips + Edit DAF + Board Settings */}
             <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
               <div className="flex items-center flex-wrap gap-1.5">
-                {[
-                  profile.degree || 'Degree',
-                  profile.hometown || 'Hometown',
-                  profile.preferredBank || 'Any PSU Bank',
-                  `${profile.sessionMode === 'quick' ? '8m' : '15m'} · ${profile.languagePref}`,
-                ].map((chip, idx) => (
-                  <span
-                    key={idx}
-                    className="px-2.5 py-1 rounded-full bg-[#F4F4F5] text-[#3F3F46] text-[11px] font-medium capitalize"
+                {!hasDafDetails ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowDafDrawer(true)}
+                    className="px-2.5 py-1 rounded-full bg-[#FEFCE8] hover:bg-[#FEF3C7] border border-[#FDE68A] text-[#B45309] text-[11px] font-semibold transition-colors cursor-pointer"
                   >
-                    {chip}
-                  </span>
-                ))}
+                    Complete your DAF
+                  </button>
+                ) : (
+                  [
+                    profile.degree.trim(),
+                    profile.hometown.trim(),
+                    profile.preferredBank || 'Any PSU Bank',
+                  ]
+                    .filter(Boolean)
+                    .map((chip, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2.5 py-1 rounded-full bg-[#F4F4F5] text-[#3F3F46] text-[11px] font-medium capitalize"
+                      >
+                        {chip}
+                      </span>
+                    ))
+                )}
+                <span className="px-2.5 py-1 rounded-full bg-[#F4F4F5] text-[#3F3F46] text-[11px] font-medium capitalize">
+                  {`${profile.sessionMode === 'quick' ? '8m' : '15m'} · ${profile.languagePref}`}
+                </span>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -667,37 +805,24 @@ export default function HomePage() {
               </div>
             </div>
 
-            {/* Expandable Edit DAF Drawer (Presets + Resume Import + Bio/Grid Forms) */}
+            {/* Expandable Edit DAF Drawer (Resume Import + Bio/Grid Forms + Save) */}
             {showDafDrawer && (
               <div className="rounded-2xl border border-[#E4E4E7] bg-[#FAFAFA] p-4 sm:p-5 space-y-4 animate-fade-in">
-                {/* Drawer Header: Sample Presets + Import Resume + View Mode */}
+                {/* Drawer Header: DAF Status + Import Resume + View Mode + Save */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E4E4E7] text-xs">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-[#71717A] font-medium mr-0.5">Sample DAF:</span>
-                    {[
-                      { sample: SAMPLE_PROFILES[0], label: 'Ankit · B.Tech' },
-                      { sample: SAMPLE_PROFILES[1], label: 'Pooja · B.Com' },
-                      { sample: SAMPLE_PROFILES[2], label: 'Nikhil · Work-Ex' },
-                    ].map(({ sample, label }) => {
-                      const active = isPresetActive(sample);
-                      return (
-                        <button
-                          key={label}
-                          type="button"
-                          onClick={() => handleApplyPreset(sample)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer border ${
-                            active
-                              ? 'bg-[#EEF2FF] text-[#4F46E5] border-[#C7D2FE]'
-                              : 'bg-white hover:bg-[#F4F4F5] text-[#52525B] hover:text-[#18181B] border-[#E4E4E7]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
+                  <div className="text-xs">
+                    {session?.user && !hasSavedDaf ? (
+                      <span className="font-medium text-[#92400E] bg-[#FEFCE8] border border-[#FDE68A] px-2.5 py-1 rounded-lg inline-block">
+                        Fill your DAF once — we&apos;ll save it to your account for every interview.
+                      </span>
+                    ) : (
+                      <span className="text-[#52525B] font-medium">
+                        Your Detailed Application Form (DAF)
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() => setShowResumeDrawer(!showResumeDrawer)}
@@ -726,6 +851,29 @@ export default function HomePage() {
                         </>
                       )}
                     </button>
+
+                    <span className="text-[#E4E4E7]">|</span>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveDaf()}
+                      disabled={savingDaf}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      {savingDaf ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Save className="w-3 h-3" strokeWidth={1.75} />
+                      )}
+                      <span>{savingDaf ? 'Saving...' : 'Save DAF'}</span>
+                    </button>
+
+                    {dafSavedNotice && (
+                      <span className="text-[11px] font-medium text-[#0D9488] flex items-center gap-1">
+                        <Check className="w-3 h-3" strokeWidth={2} />
+                        {dafSavedNotice}
+                      </span>
+                    )}
                   </div>
                 </div>
 

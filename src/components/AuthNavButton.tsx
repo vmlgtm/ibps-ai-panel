@@ -56,7 +56,9 @@ export function AuthNavButton({ compact = false }: { compact?: boolean }) {
     return (
       <span
         aria-hidden="true"
-        className="inline-flex h-8 w-8 sm:w-12 rounded-full bg-[#F4F4F5] animate-pulse"
+        className={`inline-flex rounded-full bg-[#F4F4F5] animate-pulse ${
+          compact ? 'h-9 w-9' : 'h-8 w-10'
+        }`}
       />
     );
   }
@@ -65,7 +67,9 @@ export function AuthNavButton({ compact = false }: { compact?: boolean }) {
     return (
       <Link
         href="/auth/sign-in"
-        className="min-h-9 inline-flex items-center px-3 py-1.5 rounded-lg border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-semibold transition-colors whitespace-nowrap"
+        className={`inline-flex items-center border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] text-xs font-semibold transition-colors whitespace-nowrap ${
+          compact ? 'h-9 px-3 rounded-xl' : 'h-8 px-3 rounded-lg'
+        }`}
       >
         Sign in
       </Link>
@@ -93,7 +97,7 @@ export function AuthNavButton({ compact = false }: { compact?: boolean }) {
   };
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className="relative flex items-center">
       <button
         type="button"
         onClick={() => setMenuOpen((prev) => !prev)}
@@ -101,15 +105,21 @@ export function AuthNavButton({ compact = false }: { compact?: boolean }) {
         aria-haspopup="menu"
         aria-label="Open account menu"
         title={displayName}
-        className={`inline-flex items-center gap-1 rounded-full border transition-colors cursor-pointer ${
-          compact ? 'p-0.5' : 'p-0.5 pr-1.5'
+        className={`inline-flex items-center rounded-full transition-all cursor-pointer ${
+          compact ? 'w-9 h-9 p-0 justify-center' : 'h-8 p-0 pr-1.5 gap-1'
         } ${
           menuOpen
-            ? 'border-[#4F46E5] bg-[#EEF2FF]/60'
-            : 'border-[#E4E4E7] bg-white hover:bg-[#F4F4F5]'
+            ? 'bg-[#EEF2FF]/70 ring-2 ring-[#4F46E5]/20'
+            : 'hover:bg-[#F4F4F5]'
         }`}
       >
-        <CandidateAvatar size="sm" incompleteDot={!hasSavedDaf} />
+        <CandidateAvatar
+          name={displayName}
+          email={session.user.email}
+          size="sm"
+          incompleteDot={!hasSavedDaf}
+          className={compact ? 'w-9 h-9 text-sm' : undefined}
+        />
         {!compact && (
           <ChevronDown
             className={`w-3.5 h-3.5 text-[#71717A] transition-transform ${
@@ -129,7 +139,12 @@ export function AuthNavButton({ compact = false }: { compact?: boolean }) {
           {/* Header block */}
           <div className="px-3.5 py-2.5 border-b border-[#F4F4F5] space-y-2">
             <div className="flex items-center gap-2.5">
-              <CandidateAvatar size="md" incompleteDot={!hasSavedDaf} />
+              <CandidateAvatar
+                name={displayName}
+                email={session.user.email}
+                size="md"
+                incompleteDot={!hasSavedDaf}
+              />
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[#18181B] truncate">
                   {displayName}

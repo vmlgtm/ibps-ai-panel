@@ -10,7 +10,7 @@ import React, {
   useState,
 } from 'react';
 import { authClient } from '@/lib/auth/client';
-import { CandidateProfile, EMPTY_CANDIDATE_PROFILE } from '@/lib/types';
+import { CandidateProfile, EMPTY_CANDIDATE_PROFILE, EvaluationReport } from '@/lib/types';
 
 export interface AccountProfile {
   userId: string;
@@ -42,6 +42,7 @@ export interface AccountAttempt {
   drillSeat: number | null;
   overallScore: number;
   verdict: string;
+  reportJson?: EvaluationReport | null;
   createdAt: string;
 }
 

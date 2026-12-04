@@ -51,6 +51,7 @@ export async function GET() {
         drillSeat: interviewAttempts.drillSeat,
         overallScore: interviewAttempts.overallScore,
         verdict: interviewAttempts.verdict,
+        reportJson: interviewAttempts.reportJson,
         createdAt: interviewAttempts.createdAt,
       })
       .from(interviewAttempts)

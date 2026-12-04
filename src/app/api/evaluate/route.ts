@@ -324,6 +324,21 @@ export async function POST(request: Request) {
         ],
       };
 
+      try {
+        const db = getDb();
+        await db.insert(interviewAttempts).values({
+          userId: session.user.id,
+          targetExam: profile.targetExam || 'IBPS PO',
+          sessionMode: profile.sessionMode || (drillSeat ? 'drill' : 'full'),
+          drillSeat: drillSeat ?? null,
+          overallScore: zeroReport.overallScore,
+          verdict: zeroReport.verdict,
+          reportJson: zeroReport,
+        });
+      } catch (persistError) {
+        console.warn('Best-effort zero-score interview attempt persistence failed:', persistError);
+      }
+
       return NextResponse.json({
         success: true,
         report: zeroReport,

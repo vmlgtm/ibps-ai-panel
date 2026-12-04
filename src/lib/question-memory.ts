@@ -6,7 +6,13 @@
  * so candidate practice sessions simulate authentic multi-round IBPS / SBI PO interviews.
  */
 
-import { EvaluationReport, PanelSeatId, PastAttemptSummary } from './types';
+import {
+  CandidateProfile,
+  EvaluationReport,
+  PanelSeatId,
+  PastAttemptSummary,
+  TranscriptEntry,
+} from './types';
 
 export const STORAGE_KEY_PAST_QUESTIONS = 'merit_past_questions';
 export const STORAGE_KEY_ROUND_COUNT = 'merit_round_count';
@@ -162,18 +168,166 @@ export function getAttemptHistory(): PastAttemptSummary[] {
 export function saveAttemptToHistory(attempt: PastAttemptSummary): PastAttemptSummary[] {
   if (typeof window === 'undefined') return [];
 
-  try {
-    const existing = getAttemptHistory().filter((item) => item.id !== attempt.id);
-    const updated = [attempt, ...existing]
-      .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-      .slice(0, 12);
+  const existing = getAttemptHistory().filter((item) => item.id !== attempt.id);
+  const fullUpdated = [attempt, ...existing]
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+    .slice(0, 12);
 
-    localStorage.setItem(STORAGE_KEY_ATTEMPT_HISTORY, JSON.stringify(updated));
-    return updated;
-  } catch (err) {
-    console.warn('Error saving attempt history to localStorage:', err);
-    return [];
+  const candidates: PastAttemptSummary[][] = [
+    fullUpdated,
+    fullUpdated.map((item) => ({ ...item, dossier: null })),
+    fullUpdated.map((item, idx) => ({
+      ...item,
+      dossier: null,
+      transcript: idx === 0 ? item.transcript : [],
+    })),
+    fullUpdated.slice(0, 5).map((item, idx) => ({
+      ...item,
+      dossier: null,
+      transcript: idx === 0 ? item.transcript : [],
+    })),
+    fullUpdated.slice(0, 3).map((item) => ({
+      ...item,
+      dossier: null,
+      transcript: [],
+    })),
+    [{ ...attempt, dossier: null, transcript: [] }],
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      localStorage.setItem(STORAGE_KEY_ATTEMPT_HISTORY, JSON.stringify(candidate));
+      return candidate;
+    } catch {
+      // Retry with smaller payload on QuotaExceededError
+    }
   }
+
+  console.warn('Unable to persist attempt history to localStorage even after compaction.');
+  return existing;
+}
+
+export interface DbAttemptRecord {
+  id: string;
+  targetExam: string;
+  sessionMode: string;
+  drillSeat: number | null;
+  overallScore: number;
+  verdict: string;
+  createdAt: string;
+  reportJson?: EvaluationReport | null;
+}
+
+export function synthesizeTranscriptFromReport(
+  report?: EvaluationReport | null,
+  baseTimestamp = Date.now()
+): TranscriptEntry[] {
+  const questions = report?.questionByQuestion;
+  if (!Array.isArray(questions) || questions.length === 0) return [];
+
+  const entries: TranscriptEntry[] = [];
+  questions.forEach((q, idx) => {
+    const qText = (q.question || '').trim();
+    if (qText) {
+      entries.push({
+        id: `db_q_${idx}`,
+        speaker: 'panelist',
+        speakerName: q.askedBy || 'Board Panelist',
+        text: qText,
+        timestamp: baseTimestamp + idx * 2000,
+      });
+    }
+    const ans = (q.candidateAnswer || '').trim();
+    if (ans && ans !== '(No response provided by candidate)') {
+      entries.push({
+        id: `db_a_${idx}`,
+        speaker: 'candidate',
+        speakerName: 'Candidate',
+        text: ans,
+        timestamp: baseTimestamp + idx * 2000 + 1000,
+      });
+    }
+  });
+
+  return entries;
+}
+
+export function buildPastAttemptFromDb(
+  attempt: DbAttemptRecord,
+  fallbackProfile: CandidateProfile
+): PastAttemptSummary {
+  const timestamp = new Date(attempt.createdAt).getTime() || Date.now();
+  const report = attempt.reportJson ?? null;
+  const targetExam: 'IBPS PO' | 'SBI PO' = attempt.targetExam === 'SBI PO' ? 'SBI PO' : 'IBPS PO';
+  const drillSeat =
+    attempt.drillSeat !== null && attempt.drillSeat !== undefined
+      ? (attempt.drillSeat as PanelSeatId)
+      : null;
+
+  const categoryEntries = Object.entries(report?.categoryScores || {}) as Array<
+    [keyof EvaluationReport['categoryScores'], { score: number; max: number; notApplicable?: boolean }]
+  >;
+  const topWeaknesses = categoryEntries
+    .filter(([, val]) => val && !val.notApplicable && val.max > 0 && (val.score / val.max) * 100 < 65)
+    .map(([key]) => String(key));
+
+  const bluffsDetected = report?.categoryScores?.honestyAntiBluff?.bluffsDetected || [];
+
+  return {
+    id: `db_${attempt.id}`,
+    timestamp,
+    roundNumber: 1,
+    candidateName: fallbackProfile.name?.trim() || 'Candidate',
+    targetExam,
+    drillSeat,
+    boardTemperament: fallbackProfile.boardTemperament ?? 'standard',
+    overallScore: attempt.overallScore,
+    verdict: attempt.verdict as EvaluationReport['verdict'],
+    categoryScores: {
+      bankingAwareness: report?.categoryScores?.bankingAwareness?.score || 0,
+      personalProfileConviction: report?.categoryScores?.personalProfileConviction?.score || 0,
+      situationalOfficerQualities: report?.categoryScores?.situationalOfficerQualities?.score || 0,
+      honestyAntiBluff: report?.categoryScores?.honestyAntiBluff?.score || 0,
+      communicationAndBodyLanguage: report?.categoryScores?.communicationAndBodyLanguage?.score || 0,
+    },
+    topWeaknesses,
+    bluffsDetected,
+    report: report as EvaluationReport,
+    transcript: synthesizeTranscriptFromReport(report, timestamp),
+    profile: {
+      ...fallbackProfile,
+      targetExam,
+      drillSeat,
+      sessionMode: attempt.sessionMode === 'quick' ? 'quick' : 'full',
+    },
+    dossier: null,
+  };
+}
+
+export function mergeAttemptHistories(
+  localAttempts: PastAttemptSummary[],
+  dbAttempts: DbAttemptRecord[],
+  fallbackProfile: CandidateProfile
+): PastAttemptSummary[] {
+  const merged = [...localAttempts];
+
+  for (const dbAttempt of dbAttempts) {
+    const dbTimestamp = new Date(dbAttempt.createdAt).getTime() || Date.now();
+    const dbSeat = dbAttempt.drillSeat ?? null;
+    const dbExam = dbAttempt.targetExam === 'SBI PO' ? 'SBI PO' : 'IBPS PO';
+    const isDuplicate = localAttempts.some(
+      (local) =>
+        local.overallScore === dbAttempt.overallScore &&
+        local.targetExam === dbExam &&
+        (local.drillSeat ?? null) === dbSeat &&
+        Math.abs((local.timestamp || 0) - dbTimestamp) <= 120_000
+    );
+    if (!isDuplicate) {
+      merged.push(buildPastAttemptFromDb(dbAttempt, fallbackProfile));
+    }
+  }
+
+  return merged.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
 }
 
 export function clearAttemptHistory(): void {

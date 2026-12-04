@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
@@ -31,6 +31,7 @@ import {
   deriveWeaknessProfile,
   getAttemptHistory,
   getQuestionHistory,
+  mergeAttemptHistories,
   resetQuestionHistory,
   QuestionHistory,
 } from '@/lib/question-memory';
@@ -66,6 +67,7 @@ export default function HomePage() {
     account,
     loading: accountLoading,
     hasSavedDaf,
+    refreshAccount,
     updateProfileOptimistic,
   } = useAccount();
 
@@ -108,7 +110,7 @@ export default function HomePage() {
     roundCount: 1,
     pastQuestions: [],
   });
-  const [attemptHistory, setAttemptHistory] = useState<PastAttemptSummary[]>([]);
+  const [localAttempts, setLocalAttempts] = useState<PastAttemptSummary[]>([]);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
 
   // Load custom key, past question history, attempt history & pending drill seat on mount
@@ -137,7 +139,7 @@ export default function HomePage() {
         setAcceptedDisclaimer(true);
       }
       setQuestionHistory(history);
-      setAttemptHistory(attempts);
+      setLocalAttempts(attempts);
       if (pendingDrill) {
         const seatNum = Number(pendingDrill);
         if (seatNum >= 1 && seatNum <= 4) {
@@ -265,6 +267,21 @@ export default function HomePage() {
     }
   };
 
+  const attemptHistory = useMemo(
+    () => mergeAttemptHistories(localAttempts, account?.attempts ?? [], profile),
+    [localAttempts, account?.attempts, profile]
+  );
+
+  useEffect(() => {
+    if (!historyModalOpen) return;
+    queueMicrotask(() => {
+      setLocalAttempts(getAttemptHistory());
+    });
+    if (session?.user) {
+      void refreshAccount();
+    }
+  }, [historyModalOpen, session?.user, refreshAccount]);
+
   const weaknessProfile = React.useMemo(
     () => deriveWeaknessProfile(attemptHistory),
     [attemptHistory]
@@ -272,10 +289,11 @@ export default function HomePage() {
 
   const handleClearAttemptHistory = () => {
     clearAttemptHistory();
-    setAttemptHistory([]);
+    setLocalAttempts([]);
   };
 
   const handleOpenPastAttempt = (attempt: PastAttemptSummary) => {
+    if (!attempt.report?.categoryScores) return;
     const signature = attempt.transcript
       .map((t) => `${t.id}:${t.speaker}:${t.text.length}`)
       .join('|');
@@ -521,7 +539,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setHistoryModalOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] text-xs font-medium transition-colors cursor-pointer"
+              className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] text-xs font-medium transition-colors cursor-pointer"
             >
               <History className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span>History</span>
@@ -535,7 +553,7 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setCheatSheetOpen(true)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] text-xs font-medium transition-colors cursor-pointer"
+              className="h-8 inline-flex items-center gap-1.5 px-2.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] text-xs font-medium transition-colors cursor-pointer"
             >
               <BookOpen className="w-3.5 h-3.5" strokeWidth={1.75} />
               <span className="hidden sm:inline">RBI Ref</span>
@@ -548,11 +566,11 @@ export default function HomePage() {
                 onClick={() => setApiKeyModalOpen(true)}
                 aria-label="Gemini API key settings"
                 title={geminiApiKey ? 'Custom Gemini API Key active' : 'Configure custom Gemini API key'}
-                className="relative p-1.5 rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
+                className="relative h-8 w-8 inline-flex items-center justify-center rounded-lg text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5] transition-colors cursor-pointer"
               >
                 <Key className="w-3.5 h-3.5" strokeWidth={1.75} />
                 {geminiApiKey && (
-                  <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
+                  <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#0D9488]" />
                 )}
               </button>
             )}
@@ -1684,13 +1702,15 @@ export default function HomePage() {
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleOpenPastAttempt(attempt)}
-                          className="px-3 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition-colors cursor-pointer"
-                        >
-                          Open Report
-                        </button>
+                        {attempt.report?.categoryScores && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPastAttempt(attempt)}
+                            className="px-3 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-xs transition-colors cursor-pointer"
+                          >
+                            Open Report
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -1699,7 +1719,7 @@ export default function HomePage() {
             )}
 
             <div className="pt-2 border-t border-[#E4E4E7] flex items-center justify-between shrink-0">
-              {attemptHistory.length > 0 ? (
+              {localAttempts.length > 0 ? (
                 <button
                   type="button"
                   onClick={handleClearAttemptHistory}

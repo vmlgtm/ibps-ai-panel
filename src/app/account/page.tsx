@@ -7,11 +7,15 @@ import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { CandidateAvatar } from '@/components/CandidateAvatar';
 import {
+  AccountAttempt,
   AccountData,
   isDafComplete,
+  mapAccountProfileToCandidateProfile,
   useAccount,
 } from '@/components/AccountProvider';
 import { authClient } from '@/lib/auth/client';
+import { buildPastAttemptFromDb } from '@/lib/question-memory';
+import { removeActiveSessionItem, setActiveSessionItem } from '@/lib/session-storage';
 import { PSU_BANK_OPTIONS } from '@/lib/rbi-factsheet';
 import { PRICING_PACKS } from '@/lib/site-config';
 import {
@@ -237,6 +241,30 @@ export default function AccountPage() {
     router.refresh();
   };
 
+  const handleOpenAttempt = useCallback(
+    (attempt: AccountAttempt) => {
+      if (!attempt.reportJson?.categoryScores || !data) return;
+      const baseProfile = mapAccountProfileToCandidateProfile(
+        data.profile,
+        data.user.name
+      );
+      const summary = buildPastAttemptFromDb(attempt, baseProfile);
+      const signature = summary.transcript
+        .map((t) => `${t.id}:${t.speaker}:${t.text.length}`)
+        .join('|');
+      setActiveSessionItem('ibps_candidate_profile', JSON.stringify(summary.profile));
+      setActiveSessionItem('ibps_transcript', JSON.stringify(summary.transcript));
+      removeActiveSessionItem('ibps_dossier');
+      removeActiveSessionItem('ibps_webcam_snapshots');
+      setActiveSessionItem(
+        'ibps_evaluation_report',
+        JSON.stringify({ transcriptSignature: signature, report: summary.report })
+      );
+      router.push('/report');
+    },
+    [data, router]
+  );
+
   const dafComplete = isDafComplete(data?.profile);
 
   return (
@@ -256,7 +284,12 @@ export default function AccountPage() {
           <>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-[#E4E4E7] bg-[#FAFAFA] p-5">
               <div className="flex items-center gap-3.5">
-                <CandidateAvatar size="lg" incompleteDot={!dafComplete} />
+                <CandidateAvatar
+                  name={data?.profile?.fullName || data?.user.name}
+                  email={data?.user.email}
+                  size="lg"
+                  incompleteDot={!dafComplete}
+                />
                 <div>
                   <p className="text-xs font-medium uppercase tracking-wider text-[#71717A]">
                     Candidate Account
@@ -565,30 +598,45 @@ export default function AccountPage() {
                 </p>
               ) : (
                 <div className="divide-y divide-[#F4F4F5]">
-                  {data.attempts.map((attempt) => (
-                    <div
-                      key={attempt.id}
-                      className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                    >
-                      <div>
-                        <span className="font-semibold text-[#18181B]">
-                          {attempt.targetExam}
-                        </span>{' '}
-                        <span className="text-[#71717A]">
-                          ·{' '}
-                          {attempt.drillSeat
-                            ? `Seat ${attempt.drillSeat} Drill`
-                            : 'Full 4-Member Board'}
-                        </span>
+                  {data.attempts.map((attempt) => {
+                    const attemptDate = formatIndianDate(attempt.createdAt);
+                    return (
+                      <div
+                        key={attempt.id}
+                        className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-semibold text-[#18181B]">
+                            {attempt.targetExam}
+                          </span>{' '}
+                          <span className="text-[#71717A]">
+                            ·{' '}
+                            {attempt.drillSeat
+                              ? `Seat ${attempt.drillSeat} Drill`
+                              : 'Full 4-Member Board'}
+                          </span>
+                          {attemptDate && (
+                            <span className="text-[#71717A]"> · {attemptDate}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono font-semibold text-[#4F46E5]">
+                            {attempt.overallScore}/100
+                          </span>
+                          <span className="text-[#52525B]">{attempt.verdict}</span>
+                          {attempt.reportJson?.categoryScores && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAttempt(attempt)}
+                              className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white font-semibold text-[11px] transition-colors cursor-pointer"
+                            >
+                              Open Report
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono font-semibold text-[#4F46E5]">
-                          {attempt.overallScore}/100
-                        </span>
-                        <span className="text-[#52525B]">{attempt.verdict}</span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>

@@ -15,6 +15,7 @@ import { SAMPLE_PROFILES, RBI_BANKING_FACTSHEET } from '@/lib/rbi-factsheet';
 import { PANELISTS } from '@/lib/panelists';
 import { ScorecardView } from '@/components/ScorecardView';
 import { SiteFooter } from '@/components/SiteFooter';
+import { useAccount } from '@/components/AccountProvider';
 import {
   getAttemptHistory,
   getQuestionHistory,
@@ -57,6 +58,7 @@ const REVISION_FACTS: Array<{ label: string; detail: string }> = [
 
 export default function ReportPage() {
   const router = useRouter();
+  const { refreshAccount } = useAccount();
 
   const [profile, setProfile] = useState<CandidateProfile>(SAMPLE_PROFILES[0]);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
@@ -96,8 +98,7 @@ export default function ReportPage() {
       sessionDossier: PreInterviewDossier | null
     ) => {
       if (typeof window === 'undefined') return;
-      const hasCandidateResponse = interviewTranscript.some((t) => t.speaker === 'candidate');
-      if (!hasCandidateResponse && resolvedReport.overallScore === 0) return;
+      if (interviewTranscript.length === 0) return;
 
       const sig = buildTranscriptSignature(interviewTranscript);
       const attemptId = buildAttemptId(sig, candidateProf.name);
@@ -204,6 +205,7 @@ export default function ReportPage() {
             JSON.stringify({ transcriptSignature, report: resolvedReport })
           );
           persistAttemptIfEligible(resolvedReport, candidateProf, interviewTranscript, sessionDossier);
+          void refreshAccount();
         }
       } catch (err: unknown) {
         const error = err instanceof Error ? err : new Error(String(err));
@@ -213,7 +215,7 @@ export default function ReportPage() {
         setIsLoading(false);
       }
     },
-    [persistAttemptIfEligible]
+    [persistAttemptIfEligible, refreshAccount]
   );
 
   // Load from sessionStorage on mount
@@ -256,15 +258,8 @@ export default function ReportPage() {
         queueMicrotask(() => setWebcamSnapshots(snaps));
       }
 
-      if (trans.length === 0) {
-        queueMicrotask(() => {
-          setIsEmptySession(true);
-          setIsLoading(false);
-        });
-        return;
-      }
-
-      // Only reuse cached report if its transcript signature matches this exact transcript
+      // Reuse cached report if its transcript signature matches this exact transcript,
+      // or if reopening a DB-saved report without a raw transcript
       const currentSignature = buildTranscriptSignature(trans);
       const cachedReport = getActiveSessionItem('ibps_evaluation_report');
       if (cachedReport) {
@@ -273,18 +268,28 @@ export default function ReportPage() {
           const cachedSig = parsedRaw?.transcriptSignature;
           const parsedReport: EvaluationReport = parsedRaw?.report || parsedRaw;
           if (
-            cachedSig === currentSignature &&
             parsedReport &&
-            parsedReport.categoryScores
+            parsedReport.categoryScores &&
+            (cachedSig === currentSignature || (trans.length === 0 && !cachedSig))
           ) {
             queueMicrotask(() => {
               setReport(parsedReport);
               setIsLoading(false);
-              persistAttemptIfEligible(parsedReport, prof, trans, sessDossier);
+              if (trans.length > 0) {
+                persistAttemptIfEligible(parsedReport, prof, trans, sessDossier);
+              }
             });
             return;
           }
         } catch {}
+      }
+
+      if (trans.length === 0) {
+        queueMicrotask(() => {
+          setIsEmptySession(true);
+          setIsLoading(false);
+        });
+        return;
       }
     } catch (err) {
       console.warn('Error reading from sessionStorage:', err);

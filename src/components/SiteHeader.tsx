@@ -43,7 +43,7 @@ export function SiteHeader({
 
   const navLinkClass = (href: string) => {
     const active = pathname === href;
-    return `px-2.5 py-1.5 rounded-lg transition-colors ${
+    return `h-8 inline-flex items-center px-2.5 rounded-lg transition-colors ${
       active
         ? 'bg-[#F4F4F5] text-[#18181B] font-semibold'
         : 'text-[#52525B] hover:text-[#18181B] font-medium hover:bg-[#F4F4F5]'
@@ -79,9 +79,11 @@ export function SiteHeader({
 
         {/* Unified Desktop Navigation */}
         <nav aria-label="Primary" className="hidden sm:flex items-center gap-1.5 text-xs">
-          <Link href="/" className={navLinkClass('/')}>
-            Practice
-          </Link>
+          {!showStartCta && (
+            <Link href="/" className={navLinkClass('/')}>
+              Practice
+            </Link>
+          )}
 
           {!hasPaidCredits && (
             <Link href="/pricing" className={navLinkClass('/pricing')}>
@@ -103,25 +105,25 @@ export function SiteHeader({
             <Link
               href="/account"
               title="View your credits and receipts"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 border border-[#CCFBF1] text-[#0F766E] text-[11px] font-mono font-semibold transition-colors whitespace-nowrap ml-0.5"
+              className="h-8 inline-flex items-center gap-1.5 px-3 rounded-full bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 border border-[#CCFBF1] text-[#0F766E] text-[11px] font-mono font-semibold transition-colors whitespace-nowrap ml-0.5"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" aria-hidden="true" />
               <span>{creditsLabel}</span>
             </Link>
           )}
 
-          <div className="pl-1">
-            <AuthNavButton />
-          </div>
-
           {showStartCta && (
             <Link
               href="/"
-              className="ml-1 px-3.5 py-1.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold shadow-[0_2px_0_#000] active:translate-y-0.5 transition whitespace-nowrap"
+              className="ml-1 h-8 inline-flex items-center px-3.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-semibold shadow-[0_2px_0_#000] active:translate-y-0.5 transition whitespace-nowrap"
             >
               Start Practice
             </Link>
           )}
+
+          <div className="pl-1 flex items-center">
+            <AuthNavButton />
+          </div>
         </nav>
 
         {/* Mobile Compact Bar + Hamburger */}
@@ -132,7 +134,7 @@ export function SiteHeader({
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             aria-expanded={mobileMenuOpen}
             aria-label="Toggle navigation menu"
-            className="min-w-10 min-h-10 flex items-center justify-center rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] transition-colors cursor-pointer"
+            className="w-9 h-9 flex items-center justify-center rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-[#18181B] transition-colors cursor-pointer"
           >
             {mobileMenuOpen ? (
               <X className="w-4 h-4" strokeWidth={1.75} />

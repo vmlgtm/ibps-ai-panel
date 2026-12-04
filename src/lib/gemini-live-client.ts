@@ -183,6 +183,82 @@ function base64ToFloat32Array(base64: string): Float32Array {
   return float32Array;
 }
 
+const PURE_GREETING_OR_BACKCHANNEL_RE =
+  /^(?:(?:good\s+(?:morning|afternoon|evening)|namaste|namaskar|hello|hi|hey|thank\s+you|thanks|yes|yeah|yep|okay|ok|hmm+|uh+|um+|sure|alright|right|sorry|excuse\s+me)(?:\s+(?:sir|ma'am|maam|madam|everyone|all|panel|board|chairman))?[\s.,!?]*)+$/i;
+
+const REPEAT_REQUEST_RE =
+  /\b(?:repeat|pardon|come\s+again|say\s+that\s+again|didn'?t\s+hear|did\s+not\s+hear|couldn'?t\s+hear|could\s+not\s+hear|audible|missed\s+the\s+question|one\s+more\s+time)\b/i;
+
+const HANDOVER_OR_CLOSING_RE =
+  /\b(?:hand\s*over|handover|take\s+over|pass\s+(?:the\s+)?(?:mic|microphone|floor|baton)|over\s+to\b|next\s+(?:panelist|member|interviewer)|my\s+colleague\s+(?:will|can|may)|that\s+will\s+be\s+all|that'?s\s+all\s+from\s+(?:my|our)\s+side|no\s+(?:further|more)\s+questions|conclude\s+(?:this|the)\s+interview|all\s+the\s+best|wish\s+you\s+(?:all\s+the\s+|the\s+)?best|thank\s+you\s+for\s+your\s+time)\b/i;
+
+const OTHER_PANELIST_NAME_RE = /\b(?:deshmukh|narayanan|kavita|verma|rajeshwar|rao)\b/i;
+const HANDOVER_CUE_WORD_RE = /\b(?:over|take|please|proceed|next|your\s+turn)\b/i;
+
+const QUESTION_WITHOUT_MARK_RE =
+  /\b(?:tell\s+me|explain|describe|elaborate|walk\s+me\s+through|share\s+your|what\s+(?:is|are|was|were|do|does|did|would|will|can|could)|why\s+(?:do|did|would|are|is|should)|how\s+(?:do|does|did|would|will|can|could)|can\s+you|could\s+you|would\s+you|maan\s+lijiye|bataiye|bataye|samjhaiye|kya\s+aap)\b/i;
+
+/**
+ * Returns true if a candidate transcript turn is only ambient noise, a pure
+ * greeting/backchannel, or a short request to repeat the question, so it does
+ * not artificially inflate the per-seat answered-question count.
+ */
+export function isNonSubstantiveCandidateTurn(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return true;
+
+  const substantiveChars = clean.replace(/[^a-zA-Z0-9\u0900-\u097F]/g, '');
+  if (substantiveChars.length < 2) return true;
+
+  if (PURE_GREETING_OR_BACKCHANNEL_RE.test(clean)) return true;
+
+  const words = clean.split(/\s+/).filter(Boolean);
+  if (words.length <= 14 && REPEAT_REQUEST_RE.test(clean)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns true when a panelist utterance explicitly hands the floor to another
+ * board member or closes the interview.
+ */
+export function isHandoverOrClosingRemark(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  if (HANDOVER_OR_CLOSING_RE.test(clean)) return true;
+  return OTHER_PANELIST_NAME_RE.test(clean) && HANDOVER_CUE_WORD_RE.test(clean);
+}
+
+/**
+ * Returns true when a panelist utterance poses a question or prompt requiring a
+ * candidate response (ignoring rhetorical handover questions such as
+ * "Shri Narayanan, would you like to take over?").
+ */
+export function asksCandidateQuestion(text: string): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+
+  if (clean.includes('?')) {
+    const qParts = clean.split('?');
+    // Inspect the last `?`-terminated sentence/clause
+    const beforeLastQ = qParts.length >= 2 ? qParts[qParts.length - 2] : '';
+    const lastClause =
+      beforeLastQ
+        .split(/[.!]\s+/)
+        .pop()
+        ?.trim() || '';
+    if (lastClause && isHandoverOrClosingRemark(lastClause)) {
+      return false;
+    }
+    return true;
+  }
+
+  if (isHandoverOrClosingRemark(clean)) return false;
+  return QUESTION_WITHOUT_MARK_RE.test(clean);
+}
+
 /**
  * PanelBoardLiveController
  *
@@ -263,6 +339,9 @@ export class PanelBoardLiveController {
   private aiClient: GoogleGenAI;
   private activeApiVersion: 'v1beta' | 'v1alpha';
   private activeSession: Session | null = null;
+  private sessionSeq = 0;
+  private activeSessionId = 0;
+  private handoffSeq = 0;
   private seatResumptionHandles = new Map<PanelSeatId, string>();
   private pendingGoAwayReconnect = false;
   private activeInteractionStatus: InteractionStatus | null = null;
@@ -272,6 +351,7 @@ export class PanelBoardLiveController {
   private handoffTimeoutId: ReturnType<typeof setTimeout> | null = null;
   private prewarmedSeat: {
     seat: PanelSeatId;
+    sessionId: number;
     routeControls: {
       active: boolean;
       closedEarly: boolean;
@@ -446,14 +526,7 @@ export class PanelBoardLiveController {
     }
 
     // Close Gemini Live session
-    if (this.activeSession) {
-      try {
-        this.activeSession.close();
-      } catch (err) {
-        console.warn('Error closing Gemini Live session:', err);
-      }
-      this.activeSession = null;
-    }
+    this.closeActiveSession();
 
     // Stop playback sources
     this.stopPlaybackQueue();
@@ -1640,10 +1713,31 @@ export class PanelBoardLiveController {
     return undefined;
   }
 
+  /**
+   * Immediately invalidates the current session ID so late frames/onclose events
+   * from a closing WebSocket are dropped, and closes any open Live session.
+   */
+  private closeActiveSession(markIntentional = true): void {
+    this.activeSessionId = ++this.sessionSeq;
+    const prev = this.activeSession;
+    this.activeSession = null;
+    if (prev) {
+      if (markIntentional) {
+        this.isIntentionallyClosing = true;
+      }
+      try {
+        prev.close();
+      } catch (err) {
+        console.warn('Error closing Gemini Live session:', err);
+      }
+    }
+  }
+
   private async connectToSeat(
     seat: PanelSeatId,
     options?: { resumeWithHandle?: boolean; awaitingResponseAfterResume?: boolean }
   ): Promise<void> {
+    this.closeActiveSession();
     this.activeSeat = seat;
     const panelist = PANELISTS_BY_SEAT[seat];
     const isResume = this.transcript.some(
@@ -1749,13 +1843,23 @@ export class PanelBoardLiveController {
         });
 
         for (const attempt of attempts) {
+          const attemptSessionId = ++this.sessionSeq;
+          this.activeSessionId = attemptSessionId;
           try {
             const opened = await this.openLiveSession(
               client,
               model,
               seat,
-              attempt
+              attempt,
+              undefined,
+              attemptSessionId
             );
+            if (this.isDestroyed || attemptSessionId !== this.activeSessionId) {
+              try {
+                opened.session.close();
+              } catch {}
+              return;
+            }
             session = opened.session;
             connectedVoice = opened.voice;
             usedResumptionHandle = Boolean(attempt.resumptionHandle);
@@ -1842,7 +1946,8 @@ export class PanelBoardLiveController {
       active: boolean;
       closedEarly: boolean;
       bufferedMessages: LiveServerMessage[];
-    }
+    },
+    sessionId: number = ++this.sessionSeq
   ): Promise<{ session: Session; voice: ResolvedPanelistVoice }> {
     const systemPrompt = buildPanelistSystemPrompt(
       seat,
@@ -1968,7 +2073,8 @@ export class PanelBoardLiveController {
       };
     }
 
-    const isRouteActive = () => (routeControls ? routeControls.active : true);
+    const isPrewarmBuffered = () => Boolean(routeControls && !routeControls.active);
+    const isCurrentSession = () => !this.isDestroyed && sessionId === this.activeSessionId;
 
     const session = await client.live.connect({
       model,
@@ -1978,17 +2084,21 @@ export class PanelBoardLiveController {
           // Wait until connect() resolves setupComplete before marking session active
         },
         onmessage: (msg: LiveServerMessage) => {
-          if (!isRouteActive()) {
-            routeControls?.bufferedMessages.push(msg);
+          if (isPrewarmBuffered()) {
+            if (!routeControls?.closedEarly) {
+              routeControls?.bufferedMessages.push(msg);
+            }
             return;
           }
+          if (!isCurrentSession()) return;
           this.handleLiveServerMessage(msg);
         },
         onerror: (err: unknown) => {
-          if (!isRouteActive()) {
+          if (isPrewarmBuffered()) {
             console.warn(`Pre-warmed Live WebSocket warning on Seat ${seat}:`, err);
             return;
           }
+          if (!isCurrentSession()) return;
           if (isEstablished && !this.isDestroyed) {
             console.warn(`Gemini Live WebSocket error on Seat ${seat}:`, err);
             this.callbacks.onError?.(
@@ -2002,12 +2112,13 @@ export class PanelBoardLiveController {
           }
         },
         onclose: (e?: CloseEvent) => {
-          if (!isRouteActive()) {
+          if (isPrewarmBuffered()) {
             if (routeControls) {
               routeControls.closedEarly = true;
             }
             return;
           }
+          if (!isCurrentSession()) return;
           if (!isEstablished && e?.reason) {
             console.warn(
               `Live WebSocket closed during setup on Seat ${seat} (model: ${model}, code: ${e.code}): ${e.reason}`
@@ -2021,6 +2132,16 @@ export class PanelBoardLiveController {
         },
       },
     });
+
+    if (
+      this.isDestroyed ||
+      (routeControls ? routeControls.closedEarly : sessionId !== this.activeSessionId)
+    ) {
+      try {
+        session.close();
+      } catch {}
+      throw new Error('Live session superseded before setup completed.');
+    }
 
     isEstablished = true;
     return { session, voice: resolvedVoice };
@@ -2300,13 +2421,7 @@ export class PanelBoardLiveController {
     // Finalize candidate speech if pending
     this.flushCandidateTranscript();
 
-    let lastNonSystemBeforePanelist: TranscriptEntry | undefined;
-    for (let i = this.transcript.length - 1; i >= 0; i--) {
-      if (this.transcript[i].speaker !== 'system') {
-        lastNonSystemBeforePanelist = this.transcript[i];
-        break;
-      }
-    }
+    const lastNonSystemBeforePanelist = this.getLastNonSystemTranscriptEntry();
 
     const hadAudio = this.receivedAudioInCurrentModelTurn;
     this.receivedAudioInCurrentModelTurn = false;
@@ -2339,15 +2454,34 @@ export class PanelBoardLiveController {
       }
     }
 
+    // Cancel a tool-scheduled handoff/completion if the panelist asked a question in this same turn
+    if (
+      (this.pendingHandoffSeat !== null || this.pendingInterviewComplete !== null) &&
+      completedPanelistText.length > 0 &&
+      asksCandidateQuestion(completedPanelistText)
+    ) {
+      console.warn(
+        `[Live Seat ${this.activeSeat}] Cancelled premature handoff/completion because panelist asked a question in the same turn.`
+      );
+      this.pendingHandoffSeat = null;
+      this.pendingInterviewComplete = null;
+      this.clearPendingHandoffTimer();
+      this.discardPrewarmedSeat();
+    }
+
     const answersCount = this.getCandidateAnswersCountForActiveSeat();
     const quota = this.getQuestionQuota();
     if (
       answersCount >= quota &&
       lastNonSystemBeforePanelist?.speaker === 'candidate' &&
       this.pendingHandoffSeat === null &&
-      this.pendingInterviewComplete === null
+      this.pendingInterviewComplete === null &&
+      completedPanelistText.length > 0 &&
+      !this.isFillerOnlyTurn(completedPanelistText) &&
+      !asksCandidateQuestion(completedPanelistText)
     ) {
-      if (this.activeSeat < 4) {
+      const isFinalSeat = this.activeSeat >= 4 || Boolean(this.profile.drillSeat);
+      if (!isFinalSeat) {
         this.scheduleHandoff((this.activeSeat + 1) as PanelSeatId);
       } else {
         this.scheduleInterviewCompletion(
@@ -2358,6 +2492,12 @@ export class PanelBoardLiveController {
 
     const isPendingTransition =
       this.pendingHandoffSeat !== null || this.pendingInterviewComplete !== null;
+
+    if (isPendingTransition && this.scheduledSources.length > 0) {
+      this.refreshPendingHandoffTimer(
+        this.pendingHandoffSeat !== null ? 'handoff' : 'complete'
+      );
+    }
 
     if (
       !isPendingTransition &&
@@ -2397,9 +2537,24 @@ export class PanelBoardLiveController {
       functionName === 'hand_over_to_next_panelist' ||
       functionName === 'complete_interview'
     ) {
+      this.flushCandidateTranscript();
       const answersCount = this.getCandidateAnswersCountForActiveSeat();
       const quota = this.getQuestionQuota();
-      if (answersCount < quota) {
+      const lastNonSystem = this.getLastNonSystemTranscriptEntry();
+      const currentSpoken = this.currentPanelistChunkText.trim();
+      const askedQuestionInTurn =
+        currentSpoken.length > 0 && asksCandidateQuestion(currentSpoken);
+
+      if (
+        answersCount < quota ||
+        lastNonSystem?.speaker !== 'candidate' ||
+        askedQuestionInTurn
+      ) {
+        const deferReason = askedQuestionInTurn
+          ? 'Do NOT hand over in the same turn that you ask a question. Wait for the candidate to answer your question first.'
+          : lastNonSystem?.speaker !== 'candidate'
+          ? 'Do NOT hand over before the candidate responds to your last turn. Wait for the candidate to speak first.'
+          : `Do NOT hand over yet. The candidate has only answered ${answersCount} of ${quota} questions. Wait for the candidate to answer your current question first.`;
         try {
           this.activeSession?.sendToolResponse({
             functionResponses: [
@@ -2409,7 +2564,7 @@ export class PanelBoardLiveController {
                 response: {
                   output: {
                     status: 'deferred_wait_for_candidate_answer',
-                    message: `Do NOT hand over yet. The candidate has only answered ${answersCount} of ${quota} questions. Wait for the candidate to answer your current question first.`,
+                    message: deferReason,
                   },
                 },
               },
@@ -2594,13 +2749,7 @@ export class PanelBoardLiveController {
       message: `Refreshing connection to ${PANELISTS_BY_SEAT[seat].name}...`,
     });
 
-    if (this.activeSession) {
-      this.isIntentionallyClosing = true;
-      try {
-        this.activeSession.close();
-      } catch {}
-      this.activeSession = null;
-    }
+    this.closeActiveSession();
 
     try {
       await this.connectToSeat(seat, { resumeWithHandle: true });
@@ -2672,12 +2821,21 @@ export class PanelBoardLiveController {
     return getQuestionQuotaForProfile(this.profile);
   }
 
+  private getLastNonSystemTranscriptEntry(): TranscriptEntry | undefined {
+    for (let i = this.transcript.length - 1; i >= 0; i--) {
+      if (this.transcript[i].speaker !== 'system') {
+        return this.transcript[i];
+      }
+    }
+    return undefined;
+  }
+
   private getCandidateAnswersCountForActiveSeat(): number {
     let count = 0;
     for (let i = this.transcript.length - 1; i >= 0; i--) {
       const entry = this.transcript[i];
       if (entry.speaker === 'system') break;
-      if (entry.speaker === 'candidate') {
+      if (entry.speaker === 'candidate' && !isNonSubstantiveCandidateTurn(entry.text)) {
         count++;
       }
     }
@@ -2687,7 +2845,8 @@ export class PanelBoardLiveController {
   private appendQuotaCompleteHintIfReady(text: string): string {
     const answersCount = this.getCandidateAnswersCountForActiveSeat();
     const quota = this.getQuestionQuota();
-    if (answersCount < quota) return text;
+    const lastNonSystem = this.getLastNonSystemTranscriptEntry();
+    if (answersCount < quota || lastNonSystem?.speaker !== 'candidate') return text;
 
     const isFinal = this.activeSeat >= 4 || Boolean(this.profile.drillSeat);
     if (!isFinal) {
@@ -2777,7 +2936,14 @@ export class PanelBoardLiveController {
   }
 
   private async handleUnexpectedDisconnect(seat: PanelSeatId): Promise<void> {
-    if (this.isDestroyed || this.isIntentionallyClosing || this.isReconnecting) return;
+    if (
+      this.isDestroyed ||
+      this.isIntentionallyClosing ||
+      this.isReconnecting ||
+      seat !== this.activeSeat
+    ) {
+      return;
+    }
 
     if (this.reconnectAttempts >= 5) {
       this.isAwaitingPanelistResponse = false;
@@ -2806,7 +2972,7 @@ export class PanelBoardLiveController {
     this.flushCandidateTranscript();
     this.flushPanelistTranscript();
 
-    this.activeSession = null;
+    this.closeActiveSession(false);
     this.activeInteractionStatus = null;
     this.isModelGenerating = false;
     this.receivedAudioInCurrentModelTurn = false;
@@ -2879,7 +3045,15 @@ export class PanelBoardLiveController {
       httpOptions: { apiVersion },
     });
 
-    const promise = this.openLiveSession(client, model, targetSeat, attempt, routeControls)
+    const warmSessionId = ++this.sessionSeq;
+    const promise = this.openLiveSession(
+      client,
+      model,
+      targetSeat,
+      attempt,
+      routeControls,
+      warmSessionId
+    )
       .then((opened) => {
         if (this.isDestroyed || routeControls.closedEarly || this.prewarmedSeat?.seat !== targetSeat) {
           try {
@@ -2903,6 +3077,7 @@ export class PanelBoardLiveController {
 
     this.prewarmedSeat = {
       seat: targetSeat,
+      sessionId: warmSessionId,
       routeControls,
       promise,
     };
@@ -2924,12 +3099,24 @@ export class PanelBoardLiveController {
 
   private refreshPendingHandoffTimer(kind: 'handoff' | 'complete'): void {
     this.clearPendingHandoffTimer();
-    const remainingAudioDuration =
+    const remainingAudioMs =
       this.playbackContext && this.nextPlayTime > this.playbackContext.currentTime
-        ? (this.nextPlayTime - this.playbackContext.currentTime) * 1000 + 500
-        : 1200;
+        ? (this.nextPlayTime - this.playbackContext.currentTime) * 1000
+        : 0;
+    const isStillGenerating = this.isModelGenerating || this.isAwaitingPanelistResponse;
+    const delayMs = isStillGenerating
+      ? Math.max(6000, remainingAudioMs + 2500)
+      : Math.max(1200, remainingAudioMs + 800);
 
     this.handoffTimeoutId = setTimeout(() => {
+      this.handoffTimeoutId = null;
+      if (this.isDestroyed) return;
+
+      if (this.scheduledSources.length > 0) {
+        this.refreshPendingHandoffTimer(kind);
+        return;
+      }
+
       if (kind === 'handoff' && this.pendingHandoffSeat !== null) {
         const next = this.pendingHandoffSeat;
         this.pendingHandoffSeat = null;
@@ -2939,7 +3126,7 @@ export class PanelBoardLiveController {
         this.pendingInterviewComplete = null;
         this.handleInterviewFinalized(finalSummary);
       }
-    }, Math.max(800, remainingAudioDuration));
+    }, delayMs);
   }
 
   private scheduleHandoff(targetSeat: PanelSeatId): void {
@@ -2953,6 +3140,8 @@ export class PanelBoardLiveController {
   private async performHandoff(targetSeat: PanelSeatId): Promise<void> {
     if (this.isDestroyed) return;
 
+    const handoffId = ++this.handoffSeq;
+    this.stopPlaybackQueue();
     this.isPttActive = false;
     this.clearThinkingPause(true);
     this.clearFinishTurnWatchdog();
@@ -2993,13 +3182,7 @@ export class PanelBoardLiveController {
     });
 
     // Close existing WebSocket session cleanly without triggering unexpected-disconnect recovery
-    if (this.activeSession) {
-      this.isIntentionallyClosing = true;
-      try {
-        this.activeSession.close();
-      } catch {}
-      this.activeSession = null;
-    }
+    this.closeActiveSession();
 
     // Promote pre-warmed session if ready for zero-dead-air handoff, else connect normally
     const warm = this.prewarmedSeat?.seat === targetSeat ? this.prewarmedSeat : null;
@@ -3007,8 +3190,17 @@ export class PanelBoardLiveController {
       this.prewarmedSeat = null;
       try {
         const opened = await warm.promise;
-        if (opened && !warm.routeControls.closedEarly && !this.isDestroyed) {
+        if (this.isDestroyed || handoffId !== this.handoffSeq) {
+          if (opened?.session) {
+            try {
+              opened.session.close();
+            } catch {}
+          }
+          return;
+        }
+        if (opened && !warm.routeControls.closedEarly) {
           this.activeSeat = targetSeat;
+          this.activeSessionId = warm.sessionId;
           this.activeSession = opened.session;
           this.activeVoiceBySeat.set(targetSeat, opened.voice);
           this.workingModel = opened.model;
@@ -3044,6 +3236,8 @@ export class PanelBoardLiveController {
     } else {
       this.discardPrewarmedSeat();
     }
+
+    if (this.isDestroyed || handoffId !== this.handoffSeq) return;
 
     // Connect to the new panelist seat
     try {

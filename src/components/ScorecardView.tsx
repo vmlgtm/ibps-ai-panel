@@ -31,6 +31,7 @@ import {
   Check,
   Download,
 } from 'lucide-react';
+import { MERIT_EXAMS, projectFinalMerit, scaleSecondScore } from '@/lib/merit-formula';
 import { SITE_CONFIG } from '@/lib/site-config';
 
 interface ScorecardViewProps {
@@ -61,15 +62,19 @@ export function ScorecardView({
   const [showStudyBrief, setShowStudyBrief] = useState<boolean>(true);
   const [shareCopied, setShareCopied] = useState<boolean>(false);
 
-  // Interactive 80:20 Final Merit Calculator state
   const [calcExam, setCalcExam] = useState<'IBPS PO' | 'SBI PO'>(profile.targetExam);
-  const mainsMax = calcExam === 'SBI PO' ? 250 : 225;
   const [mainsScore, setMainsScore] = useState<number>(profile.targetExam === 'SBI PO' ? 100 : 90);
+  const [phaseIIIScore, setPhaseIIIScore] = useState<number>(() =>
+    scaleSecondScore(report.overallScore, 100, MERIT_EXAMS['SBI PO'].secondMax)
+  );
 
-  const clampedMainsScore = Math.max(0, Math.min(mainsMax, Number.isFinite(mainsScore) ? mainsScore : 0));
-  const mainsWeighted = (clampedMainsScore / mainsMax) * 80;
-  const interviewWeighted = (report.overallScore * 20) / 100;
-  const projectedFinalMerit = mainsWeighted + interviewWeighted;
+  const examConfig = MERIT_EXAMS[calcExam];
+  const secondInput = calcExam === 'SBI PO' ? phaseIIIScore : report.overallScore;
+  const projection = projectFinalMerit(calcExam, mainsScore, secondInput);
+  const clampedMainsScore = projection.mains;
+  const mainsWeighted = projection.mainsWeighted;
+  const interviewWeighted = projection.secondWeighted;
+  const projectedFinalMerit = projection.total;
 
   // First 2 questions expanded by default
   const [expandedQuestions, setExpandedQuestions] = useState<Record<number, boolean>>({
@@ -95,17 +100,17 @@ export function ScorecardView({
     window.print();
   };
 
-  // Convert 100-mark interview score into 20-mark final merit equivalent (80:20 formula)
-  const mainsWeightageEquivalent = ((report.overallScore * 20) / 100).toFixed(2);
+  const weightageEquivalent = interviewWeighted.toFixed(2);
 
   const handleShareScorecard = async () => {
     if (typeof window === 'undefined') return;
     const shareUrl = SITE_CONFIG.siteUrl.replace(/\/$/, '');
     const topStrength = report.topStrengths?.[0] ? `\nStrength: ${report.topStrengths[0]}` : '';
+    const ratio = `${examConfig.mainsWeight}:${examConfig.secondWeight}`;
     const summaryText = [
       `Merit ${profile.targetExam} Mock Scorecard`,
       `Score: ${report.overallScore}/100 (${report.verdict})`,
-      `80:20 Weightage: ${mainsWeightageEquivalent}/20${topStrength}`,
+      `${calcExam} ${ratio}: ${examConfig.secondShortLabel} ${weightageEquivalent}/${examConfig.secondWeight}${topStrength}`,
       `Practice at ${shareUrl}`,
     ].join('\n');
 
@@ -210,10 +215,14 @@ export function ScorecardView({
 
     ctx.fillStyle = '#71717A';
     ctx.font = '600 14px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillText('MAINS 80:20 WEIGHTAGE', 88, 412);
+    ctx.fillText(
+      calcExam === 'SBI PO' ? 'PHASE III 75:25' : 'INTERVIEW 80:20',
+      88,
+      412
+    );
     ctx.fillStyle = '#18181B';
     ctx.font = '700 32px ui-monospace, SFMono-Regular, monospace';
-    ctx.fillText(`${mainsWeightageEquivalent} / 20`, 88, 456);
+    ctx.fillText(`${weightageEquivalent} / ${examConfig.secondWeight}`, 88, 456);
 
     const categories = [
       { label: 'Banking & Economic Awareness', item: report.categoryScores.bankingAwareness },
@@ -451,11 +460,11 @@ export function ScorecardView({
 
             <div className="border-l border-[#E4E4E7] pl-4 text-right">
               <span className="text-[10px] uppercase font-mono tracking-wider text-[#71717A] block">
-                Mains 80:20
+                {calcExam === 'SBI PO' ? 'Phase III 75:25' : 'Interview 80:20'}
               </span>
               <div className="text-sm sm:text-base font-mono font-semibold text-[#18181B] tabular-nums mt-0.5">
-                {mainsWeightageEquivalent}{' '}
-                <span className="text-xs text-[#71717A] font-normal">/ 20</span>
+                {weightageEquivalent}{' '}
+                <span className="text-xs text-[#71717A] font-normal">/ {examConfig.secondWeight}</span>
               </div>
             </div>
           </div>
@@ -542,7 +551,9 @@ export function ScorecardView({
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-xs font-display font-bold text-[#18181B] flex items-center gap-2">
                 <Calculator className="w-4 h-4 text-[#4F46E5]" strokeWidth={1.75} />
-                <span>Final Merit Estimator (80:20)</span>
+                <span>
+                  Final Merit Estimator ({calcExam === 'SBI PO' ? '75:25' : '80:20'})
+                </span>
               </h2>
               <div className="flex items-center p-0.5 bg-[#F4F4F5] border border-[#E4E4E7] rounded-lg text-[10px] font-mono print:hidden">
                 <button
@@ -557,18 +568,21 @@ export function ScorecardView({
                       : 'text-[#52525B] hover:text-[#18181B]'
                   }`}
                 >
-                  IBPS (/225)
+                  {MERIT_EXAMS['IBPS PO'].shortTabLabel}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCalcExam('SBI PO')}
+                  onClick={() => {
+                    setCalcExam('SBI PO');
+                    setMainsScore((prev) => Math.min(MERIT_EXAMS['SBI PO'].mainsMax, prev));
+                  }}
                   className={`px-2 py-0.5 rounded transition-colors cursor-pointer ${
                     calcExam === 'SBI PO'
                       ? 'bg-white text-[#18181B] shadow-2xs font-semibold'
                       : 'text-[#52525B] hover:text-[#18181B]'
                   }`}
                 >
-                  SBI (/250)
+                  {MERIT_EXAMS['SBI PO'].shortTabLabel}
                 </button>
               </div>
             </div>
@@ -583,19 +597,19 @@ export function ScorecardView({
                     id="mains-score-input"
                     type="number"
                     min={0}
-                    max={mainsMax}
+                    max={examConfig.mainsMax}
                     step={0.25}
                     value={clampedMainsScore}
                     onChange={(e) => setMainsScore(Number(e.target.value))}
                     className="w-20 px-2 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-right font-mono text-base sm:text-xs text-[#18181B] focus:outline-none focus:border-[#4F46E5]"
                   />
-                  <span className="text-[11px] font-mono text-[#71717A]">/ {mainsMax}</span>
+                  <span className="text-[11px] font-mono text-[#71717A]">/ {examConfig.mainsMax}</span>
                 </div>
               </div>
               <input
                 type="range"
                 min={0}
-                max={mainsMax}
+                max={examConfig.mainsMax}
                 step={0.5}
                 value={clampedMainsScore}
                 onChange={(e) => setMainsScore(Number(e.target.value))}
@@ -604,11 +618,39 @@ export function ScorecardView({
               />
             </div>
 
+            {calcExam === 'SBI PO' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <label htmlFor="phase-iii-score-input" className="text-[#52525B]">
+                    Phase III (GE 20 + Interview 30)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="phase-iii-score-input"
+                      type="number"
+                      min={0}
+                      max={examConfig.secondMax}
+                      step={1}
+                      value={projection.second}
+                      onChange={(e) => setPhaseIIIScore(Number(e.target.value))}
+                      className="w-20 px-2 py-1 rounded-lg bg-[#FAFAFA] border border-[#E4E4E7] text-right font-mono text-base sm:text-xs text-[#18181B] focus:outline-none focus:border-[#0D9488]"
+                    />
+                    <span className="text-[11px] font-mono text-[#71717A]">/ {examConfig.secondMax}</span>
+                  </div>
+                </div>
+                <p className="text-[10px] text-[#71717A] leading-relaxed">
+                  Prefilled from your practice score as a share of 50. Replace it with your actual
+                  Group Exercise + Interview marks. Advertisement CRPD/PO/2026-27/09 normalises
+                  those 50 marks to 25.
+                </p>
+              </div>
+            )}
+
             <div className="pt-2 border-t border-[#F4F4F5] flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="text-[11px] font-mono text-[#52525B] space-x-2">
-                <span>Mains (80%): <strong className="text-[#18181B]">{mainsWeighted.toFixed(2)}</strong></span>
+                <span>Mains ({examConfig.mainsWeight}%): <strong className="text-[#18181B]">{mainsWeighted.toFixed(2)}</strong></span>
                 <span>+</span>
-                <span>Viva (20%): <strong className="text-[#18181B]">{interviewWeighted.toFixed(2)}</strong></span>
+                <span>{examConfig.secondShortLabel} ({examConfig.secondWeight}%): <strong className="text-[#18181B]">{interviewWeighted.toFixed(2)}</strong></span>
               </div>
               <div className="text-right">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-[#71717A] block">

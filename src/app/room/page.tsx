@@ -36,6 +36,7 @@ import {
 import { PanelistCard } from '@/components/PanelistCard';
 import { WebcamMirror } from '@/components/WebcamMirror';
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner';
+import { clearFreeDrillTracking, trackFreeDrillStart } from '@/lib/analytics';
 import {
   getActiveSessionItem,
   removeActiveSessionItem,
@@ -439,12 +440,14 @@ export default function BoardroomPage() {
       let token: string | undefined = undefined;
       let discoveredModel: string | undefined = undefined;
       let discoveredVoices: PanelistVoiceMap | undefined = undefined;
+      let freeScreening = false;
 
       if (res.ok) {
         const tokenData = await res.json();
         token = tokenData.token;
         discoveredModel = tokenData.model;
         discoveredVoices = tokenData.voices;
+        freeScreening = tokenData.freeScreening === true;
       } else {
         if (res.status === 401) {
           router.push('/auth/sign-in?redirectTo=/room');
@@ -602,6 +605,11 @@ export default function BoardroomPage() {
       controllerRef.current = ctrl;
       setController(ctrl);
       await ctrl.start();
+      if (freeScreening) {
+        trackFreeDrillStart();
+      } else {
+        clearFreeDrillTracking();
+      }
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
       console.error('Failed to start interview:', error);

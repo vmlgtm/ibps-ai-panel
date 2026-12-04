@@ -1525,12 +1525,12 @@ export default function HomePage() {
                 100-Mark Scorecard
               </h2>
               <p className="text-[#52525B] leading-relaxed">
-                Get question-by-question critiques, ideal answers, and an 80:20 Mains weightage
-                estimate.
+                Get question-by-question critiques, ideal answers, and a final merit estimate
+                (IBPS 80:20, SBI 75:25).
               </p>
               <div className="flex items-center gap-3 pt-0.5 font-medium">
                 <Link href="/calculator" className="text-[#4F46E5] hover:underline">
-                  80:20 Calculator &rarr;
+                  Merit calculator &rarr;
                 </Link>
                 <Link href="/pricing" className="text-[#18181B] hover:text-[#4F46E5] hover:underline">
                   Pricing &rarr;

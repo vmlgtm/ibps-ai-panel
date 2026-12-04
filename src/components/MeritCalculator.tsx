@@ -2,56 +2,55 @@
 
 import React, { useState } from 'react';
 import { Calculator, Check, Share2 } from 'lucide-react';
+import {
+  MERIT_EXAMS,
+  meritRatioLabel,
+  projectFinalMerit,
+  scaleSecondScore,
+  type MeritExam,
+} from '@/lib/merit-formula';
 import { SITE_CONFIG } from '@/lib/site-config';
 
-type ExamType = 'IBPS PO' | 'SBI PO';
-
-const EXAM_CONFIG: Record<ExamType, { mainsMax: number; defaultMains: number; label: string }> = {
-  'IBPS PO': { mainsMax: 225, defaultMains: 95, label: 'IBPS PO (/225)' },
-  'SBI PO': { mainsMax: 250, defaultMains: 105, label: 'SBI PO (/250)' },
-};
-
 export function MeritCalculator() {
-  const [exam, setExam] = useState<ExamType>('IBPS PO');
-  const [mainsScore, setMainsScore] = useState<number>(EXAM_CONFIG['IBPS PO'].defaultMains);
-  const [interviewScore, setInterviewScore] = useState<number>(72);
+  const [exam, setExam] = useState<MeritExam>('IBPS PO');
+  const [mainsScore, setMainsScore] = useState<number>(MERIT_EXAMS['IBPS PO'].defaultMains);
+  const [secondScore, setSecondScore] = useState<number>(MERIT_EXAMS['IBPS PO'].defaultSecond);
   const [copied, setCopied] = useState(false);
 
-  const mainsMax = EXAM_CONFIG[exam].mainsMax;
-  const safeMains = Math.max(0, Math.min(mainsMax, Number.isFinite(mainsScore) ? mainsScore : 0));
-  const safeInterview = Math.max(0, Math.min(100, Number.isFinite(interviewScore) ? interviewScore : 0));
+  const config = MERIT_EXAMS[exam];
+  const projection = projectFinalMerit(exam, mainsScore, secondScore);
+  const { mains: safeMains, second: safeSecond, mainsWeighted, secondWeighted, total: totalMerit } =
+    projection;
 
-  const mainsWeighted = (safeMains / mainsMax) * 80;
-  const interviewWeighted = (safeInterview / 100) * 20;
-  const totalMerit = mainsWeighted + interviewWeighted;
-
-  const scenarios = [
-    { delta: -10, label: '-10 marks' },
-    { delta: 0, label: 'Current' },
-    { delta: 15, label: '+15 marks' },
-    { delta: 25, label: '+25 marks' },
-  ].map((row) => {
-    const simulatedInterview = Math.max(0, Math.min(100, safeInterview + row.delta));
-    const simulatedWeighted = (simulatedInterview / 100) * 20;
+  const scenarios = config.scenarioDeltas.map((delta) => {
+    const simulatedSecond = Math.max(0, Math.min(config.secondMax, safeSecond + delta));
+    const simulated = projectFinalMerit(exam, safeMains, simulatedSecond);
+    const label = delta === 0 ? 'Current' : `${delta > 0 ? '+' : ''}${delta} marks`;
     return {
-      ...row,
-      interviewScore: simulatedInterview,
-      finalMerit: mainsWeighted + simulatedWeighted,
+      delta,
+      label,
+      secondScore: simulated.second,
+      finalMerit: simulated.total,
     };
   });
 
-  const handleExamChange = (nextExam: ExamType) => {
+  const handleExamChange = (nextExam: MeritExam) => {
+    if (nextExam === exam) return;
+    setSecondScore((prev) =>
+      scaleSecondScore(prev, MERIT_EXAMS[exam].secondMax, MERIT_EXAMS[nextExam].secondMax)
+    );
+    setMainsScore((prev) => Math.min(MERIT_EXAMS[nextExam].mainsMax, prev));
     setExam(nextExam);
-    setMainsScore((prev) => Math.min(EXAM_CONFIG[nextExam].mainsMax, prev));
   };
 
   const handleShare = async () => {
     if (typeof window === 'undefined') return;
     const shareUrl = `${SITE_CONFIG.siteUrl.replace(/\/$/, '')}/calculator`;
+    const ratio = meritRatioLabel(exam);
     const summary = [
-      `${exam} 80:20 Final Merit Estimate`,
-      `Mains: ${safeMains}/${mainsMax} -> ${mainsWeighted.toFixed(2)}/80`,
-      `Interview: ${safeInterview}/100 -> ${interviewWeighted.toFixed(2)}/20`,
+      `${exam} ${ratio} Final Merit Estimate`,
+      `Mains: ${safeMains}/${config.mainsMax} -> ${mainsWeighted.toFixed(2)}/${config.mainsWeight}`,
+      `${config.secondShortLabel}: ${safeSecond}/${config.secondMax} -> ${secondWeighted.toFixed(2)}/${config.secondWeight}`,
       `Projected Final Score: ${totalMerit.toFixed(2)}/100`,
       shareUrl,
     ].join('\n');
@@ -59,7 +58,7 @@ export function MeritCalculator() {
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: `${exam} 80:20 Final Merit Estimate`,
+          title: `${exam} ${ratio} Final Merit Estimate`,
           text: summary,
           url: shareUrl,
         });
@@ -80,7 +79,7 @@ export function MeritCalculator() {
 
   return (
     <section
-      aria-label="80:20 Final Merit Calculator"
+      aria-label="Final Merit Calculator"
       className="rounded-2xl border border-[#E4E4E7] bg-white p-5 sm:p-7 shadow-[0_8px_30px_rgba(24,24,27,0.06)] space-y-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#F4F4F5]">
@@ -103,7 +102,7 @@ export function MeritCalculator() {
                   : 'text-[#52525B] hover:text-[#18181B]'
               }`}
             >
-              {EXAM_CONFIG[option].label}
+              {MERIT_EXAMS[option].tabLabel}
             </button>
           ))}
         </div>
@@ -114,10 +113,10 @@ export function MeritCalculator() {
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="calc-mains-score" className="font-semibold text-[#18181B]">
-                Mains Marks (out of {mainsMax})
+                Mains Marks (out of {config.mainsMax})
               </label>
               <span className="font-mono text-[#52525B] tabular-nums">
-                80% weight: {mainsWeighted.toFixed(2)} / 80
+                {config.mainsWeight}% weight: {mainsWeighted.toFixed(2)} / {config.mainsWeight}
               </span>
             </div>
             <div className="flex items-center gap-3">
@@ -125,18 +124,18 @@ export function MeritCalculator() {
                 id="calc-mains-slider"
                 type="range"
                 min={0}
-                max={mainsMax}
+                max={config.mainsMax}
                 step={0.25}
                 value={safeMains}
                 onChange={(e) => setMainsScore(Number(e.target.value))}
-                aria-label={`Mains score slider out of ${mainsMax}`}
+                aria-label={`Mains score slider out of ${config.mainsMax}`}
                 className="flex-1 accent-[#4F46E5] cursor-pointer"
               />
               <input
                 id="calc-mains-score"
                 type="number"
                 min={0}
-                max={mainsMax}
+                max={config.mainsMax}
                 step={0.25}
                 value={mainsScore}
                 onChange={(e) => setMainsScore(Number(e.target.value))}
@@ -148,10 +147,10 @@ export function MeritCalculator() {
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
               <label htmlFor="calc-interview-score" className="font-semibold text-[#18181B]">
-                Interview Score (out of 100)
+                {config.secondLabel}
               </label>
               <span className="font-mono text-[#52525B] tabular-nums">
-                20% weight: {interviewWeighted.toFixed(2)} / 20
+                {config.secondWeight}% weight: {secondWeighted.toFixed(2)} / {config.secondWeight}
               </span>
             </div>
             <div className="flex items-center gap-3">
@@ -159,29 +158,39 @@ export function MeritCalculator() {
                 id="calc-interview-slider"
                 type="range"
                 min={0}
-                max={100}
+                max={config.secondMax}
                 step={1}
-                value={safeInterview}
-                onChange={(e) => setInterviewScore(Number(e.target.value))}
-                aria-label="Interview score slider out of 100"
+                value={safeSecond}
+                onChange={(e) => setSecondScore(Number(e.target.value))}
+                aria-label={`${config.secondShortLabel} score slider out of ${config.secondMax}`}
                 className="flex-1 accent-[#0D9488] cursor-pointer"
               />
               <input
                 id="calc-interview-score"
                 type="number"
                 min={0}
-                max={100}
+                max={config.secondMax}
                 step={1}
-                value={interviewScore}
-                onChange={(e) => setInterviewScore(Number(e.target.value))}
+                value={secondScore}
+                onChange={(e) => setSecondScore(Number(e.target.value))}
                 className="w-24 px-2.5 py-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] text-sm font-mono font-semibold text-[#18181B] text-right tabular-nums focus:outline-none focus:border-[#0D9488]"
               />
             </div>
           </div>
 
           <p className="text-[11px] text-[#71717A] leading-relaxed">
-            Formula: (Mains / {mainsMax}) × 80 + (Interview / 100) × 20. Check the current year&apos;s
-            official IBPS or SBI notification for any updated exam pattern or sectional cutoffs.
+            {exam === 'SBI PO' ? (
+              <>
+                Formula: (Mains / 230) × 75 + (Phase III / 50) × 25. Phase III is Group Exercise
+                (20) + Interview (30), from SBI advertisement CRPD/PO/2026-27/09. Preliminary marks
+                are not included.
+              </>
+            ) : (
+              <>
+                Formula: (Mains / 225) × 80 + (Interview / 100) × 20. Check the current year&apos;s
+                official IBPS notification for any updated exam pattern or sectional cutoffs.
+              </>
+            )}
           </p>
         </div>
 
@@ -222,20 +231,22 @@ export function MeritCalculator() {
             <div className="rounded-xl border border-[#E4E4E7] bg-white p-3">
               <span className="text-[11px] text-[#71717A] block">Mains Contribution</span>
               <span className="font-mono font-bold text-base text-[#4F46E5] tabular-nums">
-                {mainsWeighted.toFixed(2)} <span className="text-xs font-normal text-[#71717A]">/ 80</span>
+                {mainsWeighted.toFixed(2)}{' '}
+                <span className="text-xs font-normal text-[#71717A]">/ {config.mainsWeight}</span>
               </span>
             </div>
             <div className="rounded-xl border border-[#E4E4E7] bg-white p-3">
-              <span className="text-[11px] text-[#71717A] block">Interview Contribution</span>
+              <span className="text-[11px] text-[#71717A] block">{config.secondShortLabel} Contribution</span>
               <span className="font-mono font-bold text-base text-[#0D9488] tabular-nums">
-                {interviewWeighted.toFixed(2)} <span className="text-xs font-normal text-[#71717A]">/ 20</span>
+                {secondWeighted.toFixed(2)}{' '}
+                <span className="text-xs font-normal text-[#71717A]">/ {config.secondWeight}</span>
               </span>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <span className="text-[11px] font-semibold text-[#52525B] block">
-              How interview swings change your total
+              How {exam === 'SBI PO' ? 'Phase III' : 'interview'} swings change your total
             </span>
             <div className="grid grid-cols-4 gap-1.5 text-center">
               {scenarios.map((row) => (
@@ -251,7 +262,9 @@ export function MeritCalculator() {
                   <div className="text-xs font-mono font-bold text-[#18181B] tabular-nums">
                     {row.finalMerit.toFixed(2)}
                   </div>
-                  <div className="text-[10px] text-[#71717A]">{row.interviewScore}/100</div>
+                  <div className="text-[10px] text-[#71717A]">
+                    {row.secondScore}/{config.secondMax}
+                  </div>
                 </div>
               ))}
             </div>

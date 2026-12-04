@@ -12,10 +12,34 @@ export interface PricingPack {
   features: string[];
 }
 
+const CANONICAL_SITE_URL = 'https://www.meritboard.in';
+
+/**
+ * Production serves https://www.meritboard.in. The apex host 308-redirects there
+ * from the Vercel domain settings (there is no redirect in this repo). Canonical
+ * URLs, Open Graph, JSON-LD, and the sitemap follow that host. An env value that
+ * still points at the apex is rewritten so tags cannot disagree with the redirect.
+ */
+function resolveSiteUrl(raw: string | undefined): string {
+  const input = raw?.trim() || CANONICAL_SITE_URL;
+  try {
+    const url = new URL(input);
+    if (url.hostname === 'meritboard.in') {
+      url.hostname = 'www.meritboard.in';
+    }
+    url.hash = '';
+    url.search = '';
+    const path = url.pathname.replace(/\/+$/, '');
+    return path ? `${url.origin}${path}` : url.origin;
+  } catch {
+    return CANONICAL_SITE_URL;
+  }
+}
+
 export const SITE_CONFIG = {
   brandName: 'Merit',
   tagline: 'Independent AI Practice Interview Board for IBPS & SBI PO',
-  siteUrl: process.env.NEXT_PUBLIC_SITE_URL || 'https://meritboard.in',
+  siteUrl: resolveSiteUrl(process.env.NEXT_PUBLIC_SITE_URL),
   supportEmail: process.env.NEXT_PUBLIC_SUPPORT_EMAIL || 'support@meritboard.in',
   supportPhone: process.env.NEXT_PUBLIC_SUPPORT_PHONE || '',
   supportHours: 'Mon–Sat, 10:00 AM – 7:00 PM IST',

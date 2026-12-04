@@ -22,7 +22,7 @@ export default function PrivacyPage() {
             Privacy Policy
           </h1>
           <p className="text-xs text-[#71717A] font-mono">
-            Last updated: {SITE_CONFIG.lastUpdated} · {SITE_CONFIG.operatorName}
+            Last updated: December 4, 2026 · {SITE_CONFIG.operatorName}
           </p>
         </div>
 
@@ -103,6 +103,19 @@ export default function PrivacyPage() {
                 {SITE_CONFIG.supportEmail}
               </a>
               .
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="font-display font-bold text-lg text-[#18181B]">6. Analytics Cookies</h2>
+            <p>
+              When site measurement is enabled, Merit loads Google Analytics and, if advertising
+              measurement is turned on, a Google Ads tag. Those services may store cookies or
+              similar identifiers in your browser (for example <code className="font-mono text-xs text-[#18181B] bg-[#F4F4F5] px-1 py-0.5 rounded">_ga</code>)
+              to understand how the site is used and to measure events such as sign-in, the free
+              screening drill, checkout, and purchases. They are not loaded when measurement is
+              turned off. Interview audio, webcam frames, and payment card details are not sent to
+              these tags. You can block or delete these cookies in your browser settings.
             </p>
           </section>
         </div>

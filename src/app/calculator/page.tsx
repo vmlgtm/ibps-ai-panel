@@ -7,9 +7,9 @@ import { SiteHeader } from '@/components/SiteHeader';
 import { createPageMetadata, SITE_URL } from '@/lib/seo';
 
 export const metadata = createPageMetadata({
-  title: 'IBPS PO & SBI PO 80:20 Final Merit Calculator',
+  title: 'IBPS PO 80:20 & SBI PO 75:25 Final Merit Calculator',
   description:
-    'Calculate your projected IBPS PO and SBI PO final merit score out of 100 from Mains marks (80% weightage) and interview marks (20% weightage).',
+    'Project your IBPS PO final merit (Mains out of 225 at 80, interview out of 100 at 20) or SBI PO final merit (Mains out of 230 at 75, Phase III out of 50 at 25).',
   path: '/calculator',
   keywords: [
     'IBPS PO 80 20 calculator',
@@ -26,11 +26,11 @@ const CALCULATOR_FAQS = [
   },
   {
     q: 'How does the SBI PO Phase-III weightage work?',
-    a: 'Mains marks (250 maximum in the standard Phase-II pattern) carry 80% weightage after normalization, while Phase-III interview and group exercise marks carry 20% weightage.',
+    a: 'Under SBI advertisement CRPD/PO/2026-27/09, Mains (objective 200 + descriptive 30 = 230) is normalised to 75. Phase III is Group Exercise 20 + Interview 30 = 50, normalised to 25. Preliminary marks are not added.',
   },
   {
     q: 'How many interview marks can change the final result?',
-    a: 'Every 5 marks in the 100-mark interview equals 1 full mark in the final 100-point merit list. A 20-mark improvement in the interview adds 4.00 marks to your final score.',
+    a: 'For IBPS PO, every 5 marks in the 100-mark interview equals 1 mark on the final list. For SBI PO, every 2 marks in the 50-mark Phase III (Group Exercise + Interview) equals 1 final mark.',
   },
   {
     q: 'What is the minimum qualifying score in the IBPS PO interview?',
@@ -43,7 +43,7 @@ const calculatorJsonLd = {
   '@graph': [
     {
       '@type': 'WebApplication',
-      name: 'IBPS PO & SBI PO 80:20 Final Merit Calculator',
+      name: 'IBPS PO 80:20 & SBI PO 75:25 Final Merit Calculator',
       url: `${SITE_URL}/calculator`,
       applicationCategory: 'EducationalApplication',
       operatingSystem: 'Web',
@@ -73,11 +73,12 @@ export default function CalculatorPage() {
       <main id="main-content" className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-10 sm:py-12 space-y-10">
         <section className="max-w-2xl space-y-2.5">
           <h1 className="font-display font-bold text-3xl sm:text-4xl tracking-tight text-[#18181B]">
-            IBPS PO &amp; SBI PO 80:20 Final Merit Calculator
+            IBPS PO &amp; SBI PO Final Merit Calculator
           </h1>
           <p className="text-sm text-[#52525B] leading-relaxed">
-            Convert your Mains marks and expected 100-mark interview score into a projected final
-            merit out of 100.
+            IBPS PO scales Mains (out of 225) to 80 and the interview (out of 100) to 20. SBI PO,
+            under advertisement CRPD/PO/2026-27/09, scales Mains (out of 230) to 75 and Phase III
+            (Group Exercise 20 + Interview 30) to 25.
           </p>
         </section>
 
@@ -112,7 +113,7 @@ export default function CalculatorPage() {
 
         <section className="space-y-4">
           <h2 className="font-display font-bold text-2xl text-[#18181B]">
-            80:20 Weightage Questions
+            Final Merit Questions
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {CALCULATOR_FAQS.map((item) => (

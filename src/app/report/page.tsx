@@ -27,6 +27,7 @@ import {
   removeActiveSessionItem,
   setActiveSessionItem,
 } from '@/lib/session-storage';
+import { trackFreeDrillComplete } from '@/lib/analytics';
 import { Loader2, AlertCircle, Camera, Check } from 'lucide-react';
 
 function buildTranscriptSignature(entries: TranscriptEntry[]): string {
@@ -196,6 +197,7 @@ export default function ReportPage() {
         const data = await res.json();
         const resolvedReport: EvaluationReport = data.report || data;
         setReport(resolvedReport);
+        trackFreeDrillComplete(candidateProf.drillSeat);
 
         // Cache report in mobile-safe storage bound to this exact transcript signature
         if (typeof window !== 'undefined') {
@@ -277,6 +279,7 @@ export default function ReportPage() {
               setIsLoading(false);
               if (trans.length > 0) {
                 persistAttemptIfEligible(parsedReport, prof, trans, sessDossier);
+                trackFreeDrillComplete(prof.drillSeat);
               }
             });
             return;

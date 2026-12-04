@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { and, eq, gt, sql } from 'drizzle-orm';
-import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
+import { extractApiKeyFromRequest, getGeminiClient, toSafeApiError } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
 import { candidateProfiles, getDb, interviewAttempts } from '@/db';
 import {
@@ -659,7 +659,10 @@ The JSON must adhere to this exact schema:
       }
     }
     console.error('Error generating evaluation report:', error);
-    const message = error instanceof Error ? error.message : 'Failed to generate interview evaluation report';
-    return NextResponse.json({ error: message }, { status: 500 });
+    const { status, body } = toSafeApiError(
+      error,
+      'Unable to generate your evaluation report right now. Please try again in a moment.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

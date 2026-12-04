@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { and, eq, or, sql } from 'drizzle-orm';
-import { extractApiKeyFromRequest, getGeminiClient } from '@/lib/gemini-server';
+import { extractApiKeyFromRequest, getGeminiClient, toSafeApiError } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
 import { candidateProfiles, getDb } from '@/db';
 import {
@@ -646,7 +646,10 @@ Ensure all facts, policy rates, and bank leadership names are accurate as of ${t
     });
   } catch (error: unknown) {
     console.error('Error generating dossier:', error);
-    const message = error instanceof Error ? error.message : 'Failed to generate candidate dossier';
-    return NextResponse.json({ error: message }, { status: 500 });
+    const { status, body } = toSafeApiError(
+      error,
+      'Unable to prepare your interview session right now. Please try again in a moment.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
-import { extractApiKeyFromRequest, resolveApiKey } from '@/lib/gemini-server';
+import { extractApiKeyFromRequest, resolveApiKey, toSafeApiError } from '@/lib/gemini-server';
 import { PanelSeatId, ResolvedPanelistVoice } from '@/lib/types';
 import {
   discoverIndianPanelistVoices,
@@ -368,8 +368,11 @@ export async function POST(request: Request) {
       },
     });
   } catch (error: unknown) {
-    const message =
-      error instanceof Error ? error.message : 'Failed to retrieve Live session token';
-    return NextResponse.json({ error: message }, { status: 400 });
+    console.error('Error issuing live session token:', error);
+    const { status, body } = toSafeApiError(
+      error,
+      'Unable to start your live interview session right now. Please try again in a moment.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

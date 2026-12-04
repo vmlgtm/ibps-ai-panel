@@ -333,7 +333,7 @@ export class PanelBoardLiveController {
 
     if (!key) {
       throw new Error(
-        'Gemini API key is required to start the Live Interview Board. Please provide an API key in options or set NEXT_PUBLIC_GEMINI_API_KEY.'
+        'Unable to connect to the live interview session. Please return to the lobby and try again.'
       );
     }
 

@@ -13,13 +13,13 @@ Merit simulates a public sector bank Probationary Officer interview board using 
 
 ## Public Pages
 
-- Home & Board Setup: https://meritboard.in/
-- IBPS & SBI PO 80:20 Final Merit Calculator: https://meritboard.in/calculator
-- Pricing (One-Time Packs in INR): https://meritboard.in/pricing
-- Contact & Support: https://meritboard.in/contact
-- Privacy Policy: https://meritboard.in/privacy
-- Terms & Conditions: https://meritboard.in/terms
-- Cancellation & Refund Policy: https://meritboard.in/refunds
+- Home & Board Setup: https://www.meritboard.in/
+- IBPS PO 80:20 & SBI PO 75:25 Final Merit Calculator: https://www.meritboard.in/calculator
+- Pricing (One-Time Packs in INR): https://www.meritboard.in/pricing
+- Contact & Support: https://www.meritboard.in/contact
+- Privacy Policy: https://www.meritboard.in/privacy
+- Terms & Conditions: https://www.meritboard.in/terms
+- Cancellation & Refund Policy: https://www.meritboard.in/refunds
 
 ## Pricing (INR, One-Time, 60-Day Validity)
 

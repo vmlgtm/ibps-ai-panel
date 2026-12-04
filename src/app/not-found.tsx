@@ -40,13 +40,13 @@ export default function NotFound() {
               className="px-4 py-2.5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-[0_2px_0_#000] active:translate-y-0.5 transition"
             >
               <ArrowLeft className="w-3.5 h-3.5" strokeWidth={2} />
-              <span>Practice Board</span>
+              <span>Start free drill</span>
             </Link>
             <Link
               href="/calculator"
               className="px-3.5 py-2.5 rounded-xl border border-[#E4E4E7] bg-white hover:bg-[#F4F4F5] text-xs font-semibold text-[#18181B] transition-colors"
             >
-              80:20 Calculator
+              Merit Calculator
             </Link>
             <Link
               href="/pricing"

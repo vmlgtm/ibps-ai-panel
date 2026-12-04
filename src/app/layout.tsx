@@ -2,6 +2,8 @@ import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, DM_Sans, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import { AccountProvider } from "@/components/AccountProvider";
+import { AuthAnalytics } from "@/components/AuthAnalytics";
+import { GoogleTags } from "@/components/GoogleTags";
 import { JsonLd } from "@/components/JsonLd";
 import { SITE_URL } from "@/lib/seo";
 import { PRICING_PACKS, SITE_CONFIG } from "@/lib/site-config";
@@ -124,6 +126,8 @@ export default function RootLayout({
           Skip to main content
         </a>
         <JsonLd data={rootJsonLd} />
+        <GoogleTags />
+        <AuthAnalytics />
         <AccountProvider>{children}</AccountProvider>
         <Analytics />
       </body>

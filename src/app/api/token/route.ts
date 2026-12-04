@@ -221,6 +221,7 @@ export async function POST(request: Request) {
             )
           )
           .returning({
+            isPaid: candidateProfiles.isPaid,
             drillCredits: candidateProfiles.drillCredits,
             fullMockCredits: candidateProfiles.fullMockCredits,
             pendingEvaluations: candidateProfiles.pendingEvaluations,
@@ -243,6 +244,7 @@ export async function POST(request: Request) {
             )
           )
           .returning({
+            isPaid: candidateProfiles.isPaid,
             drillCredits: candidateProfiles.drillCredits,
             fullMockCredits: candidateProfiles.fullMockCredits,
             pendingEvaluations: candidateProfiles.pendingEvaluations,
@@ -355,6 +357,13 @@ export async function POST(request: Request) {
     const { liveModels, preferredLiveModel, voices } =
       await resolveModelsAndVoices(apiKey, 'default');
 
+    const freeScreening = Boolean(
+      isDrill &&
+        drillSeat === 1 &&
+        updatedCredits.fullMockCredits === 0 &&
+        updatedCredits.isPaid === false
+    );
+
     return NextResponse.json({
       token: ephemeralTokenName,
       isEphemeral: true,
@@ -362,6 +371,7 @@ export async function POST(request: Request) {
       liveModels: liveModels.length > 0 ? liveModels : [DEFAULT_LIVE_MODEL],
       voices,
       expiresAt: expireTime,
+      freeScreening,
       creditsRemaining: {
         drillCredits: updatedCredits.drillCredits,
         fullMockCredits: updatedCredits.fullMockCredits,

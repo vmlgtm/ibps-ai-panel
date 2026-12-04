@@ -4,6 +4,12 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { ArrowRight, CheckCircle2, Loader2, RefreshCw, Sparkles, X } from 'lucide-react';
+import {
+  checkoutValueInr,
+  packDisplayName,
+  trackBeginCheckout,
+  trackPurchaseOnce,
+} from '@/lib/analytics';
 import { authClient } from '@/lib/auth/client';
 import { useAccount } from '@/components/AccountProvider';
 
@@ -214,9 +220,22 @@ export function PricingCheckoutNotice() {
         const data = (await res.json()) as {
           status?: 'paid' | 'authorized' | 'failed' | 'pending';
           paymentId?: string | null;
+          packId?: string;
         };
 
         if (data.status === 'paid') {
+          const paidPackId = data.packId || target.packId;
+          const value = checkoutValueInr(undefined, paidPackId);
+          const transactionId = data.paymentId || target.orderId;
+          if (value !== null && transactionId) {
+            trackPurchaseOnce({
+              transactionId,
+              dedupeIds: [data.paymentId || '', target.orderId, transactionId],
+              value,
+              itemId: paidPackId,
+              itemName: packDisplayName(paidPackId),
+            });
+          }
           clearPendingUpiCheckout();
           setPendingUpi(null);
           void refreshAccount();
@@ -447,6 +466,16 @@ export function RazorpayCheckoutButton({
         );
       }
 
+      const checkoutValue = checkoutValueInr(orderData.amount, packId);
+      if (checkoutValue !== null) {
+        trackBeginCheckout({
+          packId,
+          itemName: orderData.pack?.name || packDisplayName(packId),
+          value: checkoutValue,
+          currency: orderData.currency || 'INR',
+        });
+      }
+
       const rzp = new window.Razorpay({
         key: orderData.keyId,
         amount: orderData.amount,
@@ -506,6 +535,17 @@ export function RazorpayCheckoutButton({
 
             clearPendingUpiCheckout();
             void refreshAccount();
+            const purchaseValue = checkoutValueInr(orderData.amount, packId);
+            const paymentId = response.razorpay_payment_id;
+            if (purchaseValue !== null && (paymentId || orderData.orderId)) {
+              trackPurchaseOnce({
+                transactionId: paymentId || orderData.orderId,
+                dedupeIds: [paymentId, orderData.orderId],
+                value: purchaseValue,
+                itemId: packId,
+                itemName: orderData.pack?.name || packDisplayName(packId),
+              });
+            }
             router.push(
               `/account?payment=success&pack=${packId}&paymentId=${encodeURIComponent(
                 response.razorpay_payment_id

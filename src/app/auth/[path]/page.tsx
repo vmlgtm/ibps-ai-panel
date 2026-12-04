@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { SiteHeader } from '@/components/SiteHeader';
 import { SiteFooter } from '@/components/SiteFooter';
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner';
+import { markGoogleSignInAttempt } from '@/lib/analytics';
 import { authClient } from '@/lib/auth/client';
 import { AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
 
@@ -29,6 +30,7 @@ function AuthCardContent() {
     setError(null);
     try {
       setGoogleLoading(true);
+      markGoogleSignInAttempt();
       const res = await authClient.signIn.social({
         provider: 'google',
         callbackURL: safeRedirect,

@@ -101,17 +101,6 @@ export function SiteHeader({
             <div className="flex items-center gap-1">{rightSlot}</div>
           )}
 
-          {hasPaidCredits && (
-            <Link
-              href="/account"
-              title="View your credits and receipts"
-              className="h-8 inline-flex items-center gap-1.5 px-3 rounded-full bg-[#F0FDFA] hover:bg-[#CCFBF1]/70 border border-[#CCFBF1] text-[#0F766E] text-[11px] font-mono font-semibold transition-colors whitespace-nowrap ml-0.5"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0D9488]" aria-hidden="true" />
-              <span>{creditsLabel}</span>
-            </Link>
-          )}
-
           {showStartCta && (
             <Link
               href="/"

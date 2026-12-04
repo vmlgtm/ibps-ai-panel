@@ -134,7 +134,7 @@ export function AuthNavButton({ compact = false }: { compact?: boolean }) {
         <div
           role="menu"
           aria-label="Account menu"
-          className="absolute right-0 mt-2 w-64 rounded-2xl border border-[#E4E4E7] bg-white shadow-[0_12px_36px_rgba(24,24,27,0.12)] py-2 z-50 animate-fade-in"
+          className="absolute right-0 top-full mt-2 w-64 rounded-2xl border border-[#E4E4E7] bg-white shadow-[0_12px_36px_rgba(24,24,27,0.12)] py-2 z-50 animate-fade-in"
         >
           {/* Header block */}
           <div className="px-3.5 py-2.5 border-b border-[#F4F4F5] space-y-2">

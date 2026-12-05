@@ -433,7 +433,7 @@ export default function IbpsSbiPoFormatWeightageDocumentsPage() {
                 </li>
                 <li>
                   That 18 November start was later moved. <em>The Times of India</em> (21 November
-                  2026), Education Times and Testbook, quoting the SBI careers site, reported that
+                  2026) and Education Times, quoting the SBI careers site, reported that
                   the Phase III call letter was released on{' '}
                   <strong className="text-[#18181B]">20 November 2026</strong>, that it could be
                   downloaded until <strong className="text-[#18181B]">7 December 2026</strong>, and

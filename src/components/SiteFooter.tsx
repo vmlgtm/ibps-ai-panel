@@ -22,6 +22,12 @@ export function SiteFooter() {
             <Link href="/calculator" className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors">
               Merit Calculator
             </Link>
+            <Link
+              href="/guides/ibps-sbi-po-interview-questions-answers"
+              className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors"
+            >
+              Guides
+            </Link>
             <Link href="/pricing" className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors">
               Pricing
             </Link>

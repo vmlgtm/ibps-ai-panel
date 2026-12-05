@@ -11,6 +11,7 @@ export const metadata = createPageMetadata({
   description:
     'Contact Merit support for billing, UPI payment queries, refund requests, or technical help.',
   path: '/contact',
+  useDefaultSocialImages: true,
 });
 
 async function SelectedPackBanner({
@@ -50,7 +51,7 @@ async function SelectedPackBanner({
         </a>{' '}
         for billing help, or start right away with the{' '}
         <Link href="/" className="text-[#18181B] font-semibold hover:text-[#4F46E5] underline underline-offset-2">
-          Free Chairman Screening Drill
+          Free mock interview with 1 panelist
         </Link>
         .
       </p>

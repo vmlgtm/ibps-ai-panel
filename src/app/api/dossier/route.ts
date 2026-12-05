@@ -298,7 +298,7 @@ export async function POST(request: Request) {
             return NextResponse.json(
               {
                 error:
-                  'No full 4-member board credits remaining. Select Seat 1 (Chairman) for your free screening drill or upgrade on Pricing.',
+                  'No full 4-member board credits remaining. Select Seat 1 (Chairman) for your free mock interview with 1 panelist or upgrade on Pricing.',
                 code: 'INSUFFICIENT_CREDITS',
               },
               { status: 402 }
@@ -309,7 +309,7 @@ export async function POST(request: Request) {
             return NextResponse.json(
               {
                 error:
-                  'Free Screening is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock other seats.',
+                  'The free mock interview with 1 panelist is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock other seats.',
                 code: 'PAID_SEAT_REQUIRED',
               },
               { status: 402 }
@@ -327,7 +327,7 @@ export async function POST(request: Request) {
         } else if (!hasDrillCredits) {
           return NextResponse.json(
             {
-              error: 'Your free screening drill credit has been used. Upgrade on Pricing to continue.',
+              error: 'Your free mock interview with 1 panelist credit has been used. Upgrade on Pricing to continue.',
               code: 'INSUFFICIENT_CREDITS',
             },
             { status: 402 }

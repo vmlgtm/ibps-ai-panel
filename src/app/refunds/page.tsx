@@ -9,6 +9,7 @@ export const metadata = createPageMetadata({
   description:
     'Clear cancellation, credit restoration, and refund policy for Merit one-time mock interview packs.',
   path: '/refunds',
+  useDefaultSocialImages: true,
 });
 
 export default function RefundsPage() {

@@ -108,8 +108,11 @@ function AuthCardContent() {
           <div className="flex items-start gap-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] px-3.5 py-2.5 text-xs text-[#52525B] leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
             <span>
-              Includes <strong className="text-[#18181B]">1 free Chairman (Seat 1)</strong> screening
-              drill. Sign in with Google to prevent duplicate trial accounts.
+              Includes{' '}
+              <strong className="text-[#18181B]">
+                1 free mock interview with 1 panelist (the Chairman, Seat 1)
+              </strong>
+              . Sign in with Google to prevent duplicate trial accounts.
             </span>
           </div>
 

@@ -27,6 +27,7 @@ const authProxy = auth.middleware({
     '/api/health',
     '/api/account',
     '/api/token',
+    '/api/sessions/end',
     '/api/dossier',
     '/api/evaluate',
     '/api/payments/create-order',

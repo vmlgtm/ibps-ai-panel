@@ -23,7 +23,7 @@ Merit simulates a public sector bank Probationary Officer interview board using 
 
 ## Pricing (INR, One-Time, 60-Day Validity)
 
-- Free Screening (₹0): 1 single-seat Chairman screening drill (3-4 questions) with sample scorecard feedback.
+- Free mock interview with 1 panelist (₹0): 1 mock interview with the Chairman (Seat 1, 3–4 questions) with sample scorecard feedback.
 - Starter Pack (₹199): 3 full 4-member board mock interviews with pre-interview dossier and 100-mark scorecards.
 - Complete Board Pass (₹499): 5 full 4-member board mock interviews + 5 single-seat drills, Standard and Stress panel modes, and adaptive weakness tracking.
 

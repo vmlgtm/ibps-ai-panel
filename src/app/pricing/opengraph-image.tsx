@@ -9,6 +9,6 @@ export default function PricingOpenGraphImage() {
     eyebrow: 'PRICING · ₹199 & ₹499',
     title: 'One-Time Practice Packs for Interview Season',
     subtitle:
-      'Start with 1 free Chairman screening drill. 60-day validity via UPI or card, with no auto-renewal.',
+      'Start with a free mock interview with 1 panelist. 60-day validity via UPI or card, with no auto-renewal.',
   });
 }

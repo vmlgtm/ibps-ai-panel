@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, getGeminiClient, toSafeApiError } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
-import { candidateProfiles, getDb, interviewAttempts } from '@/db';
+import { candidateProfiles, getDb, interviewAttempts, interviewSessions } from '@/db';
 import {
   CandidateProfile,
   DeliveryMetrics,
@@ -18,6 +18,8 @@ interface EvaluateRequestBody {
   transcript: TranscriptEntry[];
   webcamSnapshots?: string[]; // Array of base64 data URLs (e.g. data:image/jpeg;base64,...)
   dossier?: PreInterviewDossier | null;
+  sessionId?: string | null;
+  durationSec?: number | null;
 }
 
 type CategoryKey = keyof EvaluationReport['categoryScores'];
@@ -641,15 +643,48 @@ The JSON must adhere to this exact schema:
 
     try {
       const db = getDb();
-      await db.insert(interviewAttempts).values({
-        userId: session.user.id,
-        targetExam: profile.targetExam || 'IBPS PO',
-        sessionMode: profile.sessionMode || (drillSeat ? 'drill' : 'full'),
-        drillSeat: drillSeat ?? null,
-        overallScore: report.overallScore,
-        verdict: report.verdict,
-        reportJson: report,
-      });
+      const [insertedAttempt] = await db
+        .insert(interviewAttempts)
+        .values({
+          userId: session.user.id,
+          targetExam: profile.targetExam || 'IBPS PO',
+          sessionMode: profile.sessionMode || (drillSeat ? 'drill' : 'full'),
+          drillSeat: drillSeat ?? null,
+          overallScore: report.overallScore,
+          verdict: report.verdict,
+          reportJson: report,
+        })
+        .returning({ id: interviewAttempts.id });
+
+      const rawSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+      const isUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          rawSessionId
+        );
+      if (isUuid) {
+        const durationSec =
+          typeof body.durationSec === 'number' &&
+          Number.isFinite(body.durationSec) &&
+          body.durationSec >= 0
+            ? Math.round(body.durationSec)
+            : null;
+        await db
+          .update(interviewSessions)
+          .set({
+            status: 'completed',
+            endReason: 'evaluated',
+            endedAt: new Date(),
+            attemptId: insertedAttempt?.id ?? null,
+            turnCount: transcript.length,
+            durationSec,
+          })
+          .where(
+            and(
+              eq(interviewSessions.id, rawSessionId),
+              eq(interviewSessions.userId, session.user.id)
+            )
+          );
+      }
     } catch (persistError) {
       console.warn('Best-effort interview attempt persistence failed:', persistError);
     }

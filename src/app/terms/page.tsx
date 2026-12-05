@@ -9,6 +9,7 @@ export const metadata = createPageMetadata({
   description:
     'Terms of service, AI accuracy disclaimers, digital pack validity, and fair-use rules for Merit.',
   path: '/terms',
+  useDefaultSocialImages: true,
 });
 
 export default function TermsPage() {

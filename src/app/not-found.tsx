@@ -5,11 +5,11 @@ import { SiteFooter } from '@/components/SiteFooter';
 import { SiteHeader } from '@/components/SiteHeader';
 
 export const metadata: Metadata = {
-  title: 'Page Not Found',
-  robots: {
-    index: false,
-    follow: false,
-  },
+  title: 'Page not found',
+  description: 'The page you requested does not exist or has moved.',
+  alternates: null,
+  openGraph: null,
+  twitter: null,
 };
 
 export default function NotFound() {

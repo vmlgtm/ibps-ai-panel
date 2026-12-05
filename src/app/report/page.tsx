@@ -178,6 +178,16 @@ export default function ReportPage() {
           headers['x-gemini-api-key'] = customKey;
         }
 
+        const storedSessionId =
+          typeof window !== 'undefined' ? getActiveSessionItem('ibps_session_id') : null;
+        const storedStartedAt =
+          typeof window !== 'undefined' ? getActiveSessionItem('ibps_session_started_at') : null;
+        const parsedStartedAt = storedStartedAt ? Number(storedStartedAt) : NaN;
+        const durationSec =
+          Number.isFinite(parsedStartedAt) && parsedStartedAt > 0
+            ? Math.max(0, Math.round((Date.now() - parsedStartedAt) / 1000))
+            : null;
+
         const res = await fetch('/api/evaluate', {
           method: 'POST',
           headers,
@@ -186,6 +196,8 @@ export default function ReportPage() {
             transcript: interviewTranscript,
             webcamSnapshots: snapshots,
             dossier: sessionDossier,
+            sessionId: storedSessionId,
+            durationSec,
           }),
         });
 
@@ -201,6 +213,8 @@ export default function ReportPage() {
 
         // Cache report in mobile-safe storage bound to this exact transcript signature
         if (typeof window !== 'undefined') {
+          removeActiveSessionItem('ibps_session_id');
+          removeActiveSessionItem('ibps_session_started_at');
           const transcriptSignature = buildTranscriptSignature(interviewTranscript);
           setActiveSessionItem(
             'ibps_evaluation_report',

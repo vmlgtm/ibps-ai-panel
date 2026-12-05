@@ -152,9 +152,68 @@ export default function BoardroomPage() {
     webcamSnapshotsRef.current = webcamSnapshots;
   }, [webcamSnapshots]);
 
-  // Session Timer
+  // Session Timer & Metadata Logging Refs
   const [sessionSeconds, setSessionSeconds] = useState<number>(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  const sessionStartedAtRef = useRef<number | null>(null);
+  const lastLiveErrorRef = useRef<string | null>(null);
+
+  const reportSessionEnd = useCallback(
+    (
+      endStatus: 'abandoned' | 'errored',
+      endReason: string,
+      errMsg?: string,
+      useBeacon = false
+    ) => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      sessionIdRef.current = null;
+
+      const durationSec = sessionStartedAtRef.current
+        ? Math.max(0, Math.round((Date.now() - sessionStartedAtRef.current) / 1000))
+        : undefined;
+      const payload = JSON.stringify({
+        sessionId: sid,
+        status: endStatus,
+        endReason,
+        errorMessage: errMsg ?? lastLiveErrorRef.current ?? undefined,
+        durationSec,
+        turnCount: transcriptRef.current.length,
+      });
+
+      if (useBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        const blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon('/api/sessions/end', blob);
+        return;
+      }
+
+      void fetch('/api/sessions/end', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    },
+    []
+  );
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      if (!sessionIdRef.current) return;
+      const hasError = Boolean(lastLiveErrorRef.current);
+      reportSessionEnd(
+        hasError ? 'errored' : 'abandoned',
+        hasError ? 'live_error_unload' : 'page_unload',
+        undefined,
+        true
+      );
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [reportSessionEnd]);
 
   // Error Banner
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -448,6 +507,17 @@ export default function BoardroomPage() {
         discoveredModel = tokenData.model;
         discoveredVoices = tokenData.voices;
         freeScreening = tokenData.freeScreening === true;
+        if (typeof tokenData.sessionId === 'string' && tokenData.sessionId) {
+          sessionIdRef.current = tokenData.sessionId;
+          const startedAtMs =
+            typeof tokenData.sessionStartedAt === 'number' ? tokenData.sessionStartedAt : null;
+          sessionStartedAtRef.current = startedAtMs;
+          lastLiveErrorRef.current = null;
+          setActiveSessionItem('ibps_session_id', tokenData.sessionId);
+          if (startedAtMs !== null) {
+            setActiveSessionItem('ibps_session_started_at', String(startedAtMs));
+          }
+        }
       } else {
         if (res.status === 401) {
           router.push('/auth/sign-in?redirectTo=/room');
@@ -596,7 +666,9 @@ export default function BoardroomPage() {
           },
           onError: (err) => {
             console.error('Gemini Live Board Error:', err);
-            setErrorMessage(err.message || 'Error occurred during live interview turn.');
+            const msg = err.message || 'Error occurred during live interview turn.';
+            lastLiveErrorRef.current = msg;
+            setErrorMessage(msg);
           },
         },
       });
@@ -613,6 +685,7 @@ export default function BoardroomPage() {
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
       console.error('Failed to start interview:', error);
+      reportSessionEnd('errored', 'start_failed', error.message);
       setStatus('error');
       setErrorMessage(error.message);
     } finally {
@@ -672,6 +745,15 @@ export default function BoardroomPage() {
       setController(null);
     }
 
+    if (finalTranscript.length === 0) {
+      reportSessionEnd('abandoned', 'ended_empty');
+      removeActiveSessionItem('ibps_session_id');
+      removeActiveSessionItem('ibps_session_started_at');
+    } else {
+      // Hand off sessionId to /report -> /api/evaluate, and prevent pagehide from marking it abandoned
+      sessionIdRef.current = null;
+    }
+
     if (typeof window !== 'undefined') {
       removeActiveSessionItem('ibps_evaluation_report');
       setActiveSessionItem('ibps_transcript', JSON.stringify(finalTranscript));
@@ -680,7 +762,7 @@ export default function BoardroomPage() {
     }
 
     router.push('/report');
-  }, [router]);
+  }, [reportSessionEnd, router]);
 
   const activePanelist = PANELISTS_BY_SEAT[activeSeat] || PANELISTS[0];
   const otherPanelists = PANELISTS.filter((p) => p.seat !== activeSeat);

@@ -214,3 +214,12 @@ export async function renderOgCard({
     }
   );
 }
+
+export function renderDefaultOgCard(): Promise<ImageResponse> {
+  return renderOgCard({
+    eyebrow: 'IBPS PO & SBI PO',
+    title: '4-Member AI Practice Interview Board',
+    subtitle:
+      'Live voice interviews with DAF cross-questioning, RBI policy drills, and a 100-mark scorecard.',
+  });
+}

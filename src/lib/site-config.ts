@@ -55,16 +55,16 @@ export const SITE_CONFIG = {
 export const PRICING_PACKS: PricingPack[] = [
   {
     id: 'free',
-    name: 'Free Screening',
+    name: 'Free mock interview with 1 panelist',
     priceInr: 0,
     priceLabel: '₹0',
     sessionSummary: '1 Session',
-    perSessionNote: 'Chairman screening drill',
+    perSessionNote: 'Chairman seat, 3–4 questions',
     validityLabel: 'No payment required',
-    ctaLabel: 'Try Free Drill',
+    ctaLabel: 'Start free mock interview',
     ctaHref: '/',
     features: [
-      '1 Focused Single-Seat Drill (Seat 1 Chairman, 3–4 questions)',
+      '1 mock interview with the Chairman (Seat 1, 3–4 questions)',
       'Real-time voice conversation in Indian English, Hinglish, or Hindi',
       'Personalized DAF & hometown cross-questioning',
       'Sample evaluation scorecard & model answer feedback',

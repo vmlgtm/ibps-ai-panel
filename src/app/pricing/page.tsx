@@ -12,9 +12,10 @@ import { createPageMetadata, SITE_URL } from '@/lib/seo';
 import { PRICING_PACKS, SITE_CONFIG } from '@/lib/site-config';
 
 export const metadata = createPageMetadata({
-  title: 'Pricing',
+  title: 'Merit Pricing: Free IBPS/SBI PO Mock, ₹199 Starter, ₹499',
+  absoluteTitle: true,
   description:
-    'One-time practice interview packs for IBPS PO & SBI PO mock viva preparation. No subscriptions or auto-renewal.',
+    'Start with a free mock interview with 1 panelist, or pick Starter ₹199 (3 mocks) and Complete Board Pass ₹499 (10 sessions) for IBPS & SBI PO.',
   path: '/pricing',
 });
 
@@ -107,8 +108,8 @@ export default function PricingPage() {
             Practice Packs Built for Interview Season
           </h1>
           <p className="text-sm text-[#52525B] leading-relaxed">
-            Start with 1 free Chairman screening drill, then unlock full 4-member mock boards with
-            one-time UPI or card packs valid for 60 days.
+            Start with a free mock interview with 1 panelist (the Chairman), then unlock full
+            4-member mock boards with one-time UPI or card packs valid for 60 days.
           </p>
         </section>
 

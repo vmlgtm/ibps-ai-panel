@@ -8,7 +8,7 @@ import {
 } from '@/lib/voices';
 import { GoogleGenAI } from '@google/genai';
 import { auth } from '@/lib/auth/server';
-import { candidateProfiles, getDb } from '@/db';
+import { candidateProfiles, getDb, interviewSessions } from '@/db';
 
 const DEFAULT_LIVE_MODEL = 'gemini-4-live';
 const PREFERRED_LIVE_MODELS = [
@@ -172,6 +172,25 @@ export async function POST(request: Request) {
       const { liveModels, preferredLiveModel, voices } =
         await resolveModelsAndVoices(apiKey, `custom:${apiKey}`);
 
+      let byokSessionId: string | null = null;
+      try {
+        const db = getDb();
+        const [createdSession] = await db
+          .insert(interviewSessions)
+          .values({
+            userId: session.user.id,
+            sessionMode: isDrill ? 'drill' : 'full',
+            drillSeat,
+            model: preferredLiveModel,
+            isByok: true,
+            status: 'started',
+          })
+          .returning({ id: interviewSessions.id });
+        byokSessionId = createdSession?.id ?? null;
+      } catch (sessionErr) {
+        console.warn('Best-effort BYOK session log insert failed:', sessionErr);
+      }
+
       return NextResponse.json({
         token: apiKey,
         isEphemeral: false,
@@ -179,6 +198,8 @@ export async function POST(request: Request) {
         liveModels: liveModels.length > 0 ? liveModels : [DEFAULT_LIVE_MODEL],
         voices,
         expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        sessionId: byokSessionId,
+        sessionStartedAt: Date.now(),
       });
     }
 
@@ -270,7 +291,7 @@ export async function POST(request: Request) {
         return NextResponse.json(
           {
             error:
-              'Free Screening is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock RBI, Economist, and HR specialist drills.',
+              'The free mock interview with 1 panelist is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock RBI, Economist, and HR specialist drills.',
             code: 'PAID_SEAT_REQUIRED',
             requiredMode: 'drill',
             credits: {
@@ -364,6 +385,24 @@ export async function POST(request: Request) {
         updatedCredits.isPaid === false
     );
 
+    let sessionId: string | null = null;
+    try {
+      const [createdSession] = await db
+        .insert(interviewSessions)
+        .values({
+          userId,
+          sessionMode: isDrill ? 'drill' : 'full',
+          drillSeat,
+          model: preferredLiveModel,
+          isByok: false,
+          status: 'started',
+        })
+        .returning({ id: interviewSessions.id });
+      sessionId = createdSession?.id ?? null;
+    } catch (sessionErr) {
+      console.warn('Best-effort session log insert failed:', sessionErr);
+    }
+
     return NextResponse.json({
       token: ephemeralTokenName,
       isEphemeral: true,
@@ -372,6 +411,8 @@ export async function POST(request: Request) {
       voices,
       expiresAt: expireTime,
       freeScreening,
+      sessionId,
+      sessionStartedAt: Date.now(),
       creditsRemaining: {
         drillCredits: updatedCredits.drillCredits,
         fullMockCredits: updatedCredits.fullMockCredits,

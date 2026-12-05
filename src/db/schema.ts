@@ -76,8 +76,34 @@ export const paymentOrders = pgTable(
   ]
 );
 
+export const interviewSessions = pgTable(
+  'interview_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: text('user_id').notNull(),
+    sessionMode: text('session_mode').notNull(),
+    drillSeat: integer('drill_seat'),
+    model: text('model'),
+    isByok: boolean('is_byok').notNull().default(false),
+    status: text('status').notNull().default('started'),
+    endReason: text('end_reason'),
+    errorMessage: text('error_message'),
+    durationSec: integer('duration_sec'),
+    turnCount: integer('turn_count'),
+    attemptId: uuid('attempt_id'),
+    startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('interview_sessions_user_started_idx').on(table.userId, table.startedAt),
+    index('interview_sessions_status_started_idx').on(table.status, table.startedAt),
+  ]
+);
+
 export type CandidateProfileRow = typeof candidateProfiles.$inferSelect;
 export type NewCandidateProfileRow = typeof candidateProfiles.$inferInsert;
 export type InterviewAttemptRow = typeof interviewAttempts.$inferSelect;
+export type InterviewSessionRow = typeof interviewSessions.$inferSelect;
+export type NewInterviewSessionRow = typeof interviewSessions.$inferInsert;
 export type PaymentOrderRow = typeof paymentOrders.$inferSelect;
 export type NewPaymentOrderRow = typeof paymentOrders.$inferInsert;

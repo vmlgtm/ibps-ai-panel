@@ -15,7 +15,7 @@ export default function GlobalError({
   }, [error]);
 
   return (
-    <html lang="en">
+    <html lang="en-IN">
       <head>
         <title>Something went wrong — Merit</title>
       </head>

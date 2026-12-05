@@ -4,9 +4,7 @@ import { Analytics } from "@vercel/analytics/next";
 import { AccountProvider } from "@/components/AccountProvider";
 import { AuthAnalytics } from "@/components/AuthAnalytics";
 import { GoogleTags } from "@/components/GoogleTags";
-import { JsonLd } from "@/components/JsonLd";
-import { SITE_URL } from "@/lib/seo";
-import { PRICING_PACKS, SITE_CONFIG } from "@/lib/site-config";
+import { SITE_CONFIG } from "@/lib/site-config";
 import "./globals.css";
 
 const display = Bricolage_Grotesque({
@@ -42,12 +40,7 @@ export const metadata: Metadata = {
     default: "Merit — AI Practice Interview Board for IBPS & SBI PO",
     template: "%s — Merit",
   },
-  description:
-    "Independent AI-powered 4-member mock interview practice platform for IBPS PO & SBI PO candidates. Built for practice only; verify all figures against official RBI and IBPS circulars.",
   category: "education",
-  alternates: {
-    canonical: "/",
-  },
   ...(googleVerification ? { verification: { google: googleVerification } } : {}),
   icons: {
     icon: [
@@ -61,51 +54,6 @@ export const metadata: Metadata = {
     title: SITE_CONFIG.brandName,
     statusBarStyle: "default",
   },
-  openGraph: {
-    title: "Merit — AI Practice Interview Board for IBPS & SBI PO",
-    description: SITE_CONFIG.tagline,
-    url: "/",
-    siteName: SITE_CONFIG.brandName,
-    locale: "en_IN",
-    type: "website",
-  },
-  twitter: {
-    card: "summary_large_image",
-    title: "Merit — AI Practice Interview Board for IBPS & SBI PO",
-    description: SITE_CONFIG.tagline,
-  },
-};
-
-const rootJsonLd = {
-  "@context": "https://schema.org",
-  "@graph": [
-    {
-      "@type": "Organization",
-      "@id": `${SITE_URL}/#organization`,
-      name: SITE_CONFIG.brandName,
-      url: SITE_URL,
-      logo: `${SITE_URL}/icons/icon-512.png`,
-      email: SITE_CONFIG.supportEmail,
-    },
-    {
-      "@type": "WebApplication",
-      "@id": `${SITE_URL}/#app`,
-      name: SITE_CONFIG.brandName,
-      url: SITE_URL,
-      description: SITE_CONFIG.tagline,
-      applicationCategory: "EducationalApplication",
-      operatingSystem: "Web",
-      inLanguage: ["en-IN", "hi-IN"],
-      provider: { "@id": `${SITE_URL}/#organization` },
-      offers: PRICING_PACKS.map((pack) => ({
-        "@type": "Offer",
-        name: pack.name,
-        price: pack.priceInr,
-        priceCurrency: "INR",
-        url: `${SITE_URL}${pack.ctaHref}`,
-      })),
-    },
-  ],
 };
 
 export default function RootLayout({
@@ -115,7 +63,7 @@ export default function RootLayout({
 }>) {
   return (
     <html
-      lang="en"
+      lang="en-IN"
       className={`${sans.variable} ${display.variable} ${mono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-white text-[#18181B] font-sans selection:bg-[#4F46E5] selection:text-white">
@@ -125,7 +73,6 @@ export default function RootLayout({
         >
           Skip to main content
         </a>
-        <JsonLd data={rootJsonLd} />
         <GoogleTags />
         <AuthAnalytics />
         <AccountProvider>{children}</AccountProvider>

@@ -34,7 +34,8 @@ declare global {
 }
 
 export function trackEvent(name: string, params?: EventParams): void {
-  if (typeof window === 'undefined' || !analyticsEnabled()) return;
+  if (typeof window === 'undefined') return;
+  if (!analyticsEnabled() && typeof window.gtag !== 'function') return;
   const payload = params ?? {};
   const send = () => {
     if (typeof window.gtag !== 'function') return false;
@@ -89,7 +90,7 @@ export function consumeGoogleSignInEvent(user: { id?: string; createdAt?: unknow
   trackEvent(isNew ? 'sign_up' : 'login', { method: 'Google' });
 }
 
-export function trackFreeDrillStart(): void {
+export function trackDrillStart(drillSeat: number = 1, isFreeTrial = true): void {
   if (typeof window === 'undefined') return;
   try {
     if (sessionStorage.getItem(FREE_DRILL_PENDING_KEY)) return;
@@ -98,10 +99,13 @@ export function trackFreeDrillStart(): void {
   } catch {
     return;
   }
-  trackEvent('free_drill_start', { drill_seat: 1 });
+  trackEvent('drill_start', {
+    drill_seat: drillSeat,
+    free_trial: isFreeTrial,
+  });
 }
 
-export function clearFreeDrillTracking(): void {
+export function clearDrillTracking(): void {
   if (typeof window === 'undefined') return;
   try {
     sessionStorage.removeItem(FREE_DRILL_PENDING_KEY);
@@ -110,8 +114,11 @@ export function clearFreeDrillTracking(): void {
   }
 }
 
-export function trackFreeDrillComplete(drillSeat: number | null | undefined): void {
-  if (typeof window === 'undefined' || drillSeat !== 1) return;
+export function trackDrillComplete(
+  drillSeat: number | null | undefined,
+  isFreeTrial = true
+): void {
+  if (typeof window === 'undefined' || !drillSeat) return;
   let id: string | null = null;
   try {
     id = sessionStorage.getItem(FREE_DRILL_PENDING_KEY);
@@ -126,8 +133,15 @@ export function trackFreeDrillComplete(drillSeat: number | null | undefined): vo
   } catch {
     return;
   }
-  trackEvent('free_drill_complete', { drill_seat: 1 });
+  trackEvent('drill_complete', {
+    drill_seat: drillSeat,
+    free_trial: isFreeTrial,
+  });
 }
+
+export const trackFreeDrillStart = trackDrillStart;
+export const clearFreeDrillTracking = clearDrillTracking;
+export const trackFreeDrillComplete = trackDrillComplete;
 
 export function checkoutValueInr(amountPaise: number | undefined, packId: string): number | null {
   if (typeof amountPaise === 'number' && Number.isFinite(amountPaise) && amountPaise > 0) {

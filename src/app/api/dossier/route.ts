@@ -1,8 +1,15 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { and, eq, or, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, getGeminiClient, toSafeApiError } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
 import { candidateProfiles, getDb } from '@/db';
+import {
+  extractTrialHashes,
+  findExistingFreeTrialClaim,
+  readAnonSessionFromRequest,
+  setAnonSessionCookie,
+} from '@/lib/anon-session';
 import {
   CandidateProfile,
   CurrentAffairBrief,
@@ -15,6 +22,8 @@ import {
   formatRbiQuickRef,
 } from '@/lib/rbi-factsheet';
 import { pickSessionAngles } from '@/lib/question-memory';
+
+const anonDossierCounts = new Map<string, number>();
 
 interface DossierRequestBody {
   action?: 'generate_dossier' | 'parse_resume';
@@ -226,16 +235,12 @@ function normalizePreferredBankBrief(
 export async function POST(request: Request) {
   try {
     const { data: session } = await auth.getSession();
-    if (!session?.user) {
-      return NextResponse.json(
-        { error: 'Unauthorized. Please sign in to continue.' },
-        { status: 401 }
-      );
-    }
-
     const customKey = extractApiKeyFromRequest(request);
     const { client } = getGeminiClient(customKey);
     const body: DossierRequestBody = await request.json();
+    const anonCookie = !session?.user ? readAnonSessionFromRequest(request) : null;
+    const { ipHash, deviceHash } = extractTrialHashes(request);
+    let anonIdToSet: string | null = null;
 
     const isResumeParse =
       body.action === 'parse_resume' || (Boolean(body.resumeText) && !body.profile);
@@ -250,121 +255,187 @@ export async function POST(request: Request) {
 
     // Server-managed key: enforce credit eligibility and per-user daily preparation cap
     if (!customKey) {
-      const db = getDb();
-      const userId = session.user.id;
-
-      await db
-        .insert(candidateProfiles)
-        .values({
-          userId,
-          fullName: session.user.name || null,
-          isPaid: false,
-          drillCredits: 1,
-          fullMockCredits: 0,
-        })
-        .onConflictDoNothing({ target: candidateProfiles.userId });
-
-      const [account] = await db
-        .select({
-          isPaid: candidateProfiles.isPaid,
-          drillCredits: candidateProfiles.drillCredits,
-          fullMockCredits: candidateProfiles.fullMockCredits,
-          creditsExpiresAt: candidateProfiles.creditsExpiresAt,
-        })
-        .from(candidateProfiles)
-        .where(eq(candidateProfiles.userId, userId))
-        .limit(1);
-
-      const hasValidFullCredits =
-        (account?.fullMockCredits ?? 0) > 0 &&
-        (!account?.creditsExpiresAt || account.creditsExpiresAt > new Date());
-      const hasDrillCredits = (account?.drillCredits ?? 0) > 0;
-      const hasPaidAccess = Boolean(account?.isPaid || hasValidFullCredits);
-
-      if (isResumeParse) {
-        if (!hasDrillCredits && !hasValidFullCredits) {
-          return NextResponse.json(
-            {
-              error: 'No practice credits remaining. Upgrade on Pricing to continue.',
-              code: 'INSUFFICIENT_CREDITS',
-            },
-            { status: 402 }
-          );
-        }
-      } else {
-        const drillSeat = body.profile?.drillSeat ?? null;
-        if (!drillSeat) {
-          if (!hasValidFullCredits) {
+      if (!session?.user) {
+        if (!isResumeParse) {
+          const drillSeat = body.profile?.drillSeat ?? null;
+          if (drillSeat !== 1) {
             return NextResponse.json(
               {
                 error:
-                  'No full 4-member board credits remaining. Select Seat 1 (Chairman) for your free mock interview with 1 panelist or upgrade on Pricing.',
-                code: 'INSUFFICIENT_CREDITS',
-              },
-              { status: 402 }
-            );
-          }
-        } else if (drillSeat !== 1) {
-          if (!hasPaidAccess) {
-            return NextResponse.json(
-              {
-                error:
-                  'The free mock interview with 1 panelist is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock other seats.',
+                  'Free preview without sign-in is a 1-panelist mock interview with the Chairman (Seat 1). Try Seat 1 free, sign in, or unlock all 4 panelists on Pricing.',
                 code: 'PAID_SEAT_REQUIRED',
               },
               { status: 402 }
             );
           }
-          if (!hasDrillCredits) {
+        }
+
+        if (anonCookie?.trialUsed) {
+          return NextResponse.json(
+            {
+              error:
+                'Your free mock interview with 1 panelist has already been used. Sign in with Google or unlock all 4 panelists (₹199 Starter Pack) to continue.',
+              code: 'FREE_TRIAL_USED',
+            },
+            { status: 402 }
+          );
+        }
+
+        try {
+          const existingClaim = await findExistingFreeTrialClaim({
+            anonId: anonCookie?.anonId,
+            ipHash,
+            deviceHash,
+          });
+          if (existingClaim) {
             return NextResponse.json(
               {
-                error: 'No screening drill credits remaining. Upgrade on Pricing to continue.',
+                error:
+                  'A free mock interview with 1 panelist has already been used from this device or network. Unlock all 4 panelists (₹199 Starter Pack) to continue.',
+                code: 'FREE_TRIAL_USED',
+              },
+              { status: 402 }
+            );
+          }
+        } catch (claimErr) {
+          console.warn('Anon dossier claim check failed cleanly:', claimErr);
+        }
+
+        const todayWindow = new Date().toISOString().slice(0, 10);
+        const anonId = anonCookie?.anonId || crypto.randomUUID();
+        if (!anonCookie) {
+          anonIdToSet = anonId;
+        }
+        const rateKey = `${todayWindow}:${ipHash || deviceHash || anonId}`;
+        const prevCalls = anonDossierCounts.get(rateKey) || 0;
+        if (prevCalls >= 5) {
+          return NextResponse.json(
+            {
+              error:
+                'Daily preparation limit reached. Sign in with Google or try again tomorrow.',
+              code: 'DAILY_LIMIT_REACHED',
+            },
+            { status: 429 }
+          );
+        }
+        anonDossierCounts.set(rateKey, prevCalls + 1);
+      } else {
+        const db = getDb();
+        const userId = session.user.id;
+
+        await db
+          .insert(candidateProfiles)
+          .values({
+            userId,
+            fullName: session.user.name || null,
+            isPaid: false,
+            drillCredits: 1,
+            fullMockCredits: 0,
+          })
+          .onConflictDoNothing({ target: candidateProfiles.userId });
+
+        const [account] = await db
+          .select({
+            isPaid: candidateProfiles.isPaid,
+            drillCredits: candidateProfiles.drillCredits,
+            fullMockCredits: candidateProfiles.fullMockCredits,
+            creditsExpiresAt: candidateProfiles.creditsExpiresAt,
+          })
+          .from(candidateProfiles)
+          .where(eq(candidateProfiles.userId, userId))
+          .limit(1);
+
+        const hasValidFullCredits =
+          (account?.fullMockCredits ?? 0) > 0 &&
+          (!account?.creditsExpiresAt || account.creditsExpiresAt > new Date());
+        const hasDrillCredits = (account?.drillCredits ?? 0) > 0;
+        const hasPaidAccess = Boolean(account?.isPaid || hasValidFullCredits);
+
+        if (isResumeParse) {
+          if (!hasDrillCredits && !hasValidFullCredits) {
+            return NextResponse.json(
+              {
+                error: 'No practice credits remaining. Upgrade on Pricing to continue.',
                 code: 'INSUFFICIENT_CREDITS',
               },
               { status: 402 }
             );
           }
-        } else if (!hasDrillCredits) {
-          return NextResponse.json(
-            {
-              error: 'Your free mock interview with 1 panelist credit has been used. Upgrade on Pricing to continue.',
-              code: 'INSUFFICIENT_CREDITS',
-            },
-            { status: 402 }
-          );
+        } else {
+          const drillSeat = body.profile?.drillSeat ?? null;
+          if (!drillSeat) {
+            if (!hasValidFullCredits) {
+              return NextResponse.json(
+                {
+                  error:
+                    'No full 4-member board credits remaining. Select Seat 1 (Chairman) for your free mock interview with 1 panelist or upgrade on Pricing.',
+                  code: 'INSUFFICIENT_CREDITS',
+                },
+                { status: 402 }
+              );
+            }
+          } else if (drillSeat !== 1) {
+            if (!hasPaidAccess) {
+              return NextResponse.json(
+                {
+                  error:
+                    'The free mock interview with 1 panelist is limited to Seat 1 (Chairman). Upgrade on Pricing to unlock other seats.',
+                  code: 'PAID_SEAT_REQUIRED',
+                },
+                { status: 402 }
+              );
+            }
+            if (!hasDrillCredits) {
+              return NextResponse.json(
+                {
+                  error: 'No screening drill credits remaining. Upgrade on Pricing to continue.',
+                  code: 'INSUFFICIENT_CREDITS',
+                },
+                { status: 402 }
+              );
+            }
+          } else if (!hasDrillCredits) {
+            return NextResponse.json(
+              {
+                error: 'Your free mock interview with 1 panelist credit has been used. Upgrade on Pricing to continue.',
+                code: 'INSUFFICIENT_CREDITS',
+              },
+              { status: 402 }
+            );
+          }
         }
-      }
 
-      const todayWindow = new Date().toISOString().slice(0, 10);
-      const dailyLimit = hasPaidAccess ? 25 : 3;
+        const todayWindow = new Date().toISOString().slice(0, 10);
+        const dailyLimit = hasPaidAccess ? 25 : 3;
 
-      const rateRows = await db
-        .update(candidateProfiles)
-        .set({
-          dossierCallsToday: sql`CASE WHEN ${candidateProfiles.dossierWindowDate} = ${todayWindow} THEN ${candidateProfiles.dossierCallsToday} + 1 ELSE 1 END`,
-          dossierWindowDate: todayWindow,
-          updatedAt: new Date(),
-        })
-        .where(
-          and(
-            eq(candidateProfiles.userId, userId),
-            or(
-              sql`${candidateProfiles.dossierWindowDate} IS DISTINCT FROM ${todayWindow}`,
-              sql`${candidateProfiles.dossierCallsToday} < ${dailyLimit}`
+        const rateRows = await db
+          .update(candidateProfiles)
+          .set({
+            dossierCallsToday: sql`CASE WHEN ${candidateProfiles.dossierWindowDate} = ${todayWindow} THEN ${candidateProfiles.dossierCallsToday} + 1 ELSE 1 END`,
+            dossierWindowDate: todayWindow,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(candidateProfiles.userId, userId),
+              or(
+                sql`${candidateProfiles.dossierWindowDate} IS DISTINCT FROM ${todayWindow}`,
+                sql`${candidateProfiles.dossierCallsToday} < ${dailyLimit}`
+              )
             )
           )
-        )
-        .returning({ dossierCallsToday: candidateProfiles.dossierCallsToday });
+          .returning({ dossierCallsToday: candidateProfiles.dossierCallsToday });
 
-      if (rateRows.length === 0) {
-        return NextResponse.json(
-          {
-            error:
-              'Daily preparation limit reached. Please try again tomorrow or upgrade your pack.',
-            code: 'DAILY_LIMIT_REACHED',
-          },
-          { status: 429 }
-        );
+        if (rateRows.length === 0) {
+          return NextResponse.json(
+            {
+              error:
+                'Daily preparation limit reached. Please try again tomorrow or upgrade your pack.',
+              code: 'DAILY_LIMIT_REACHED',
+            },
+            { status: 429 }
+          );
+        }
       }
     }
 
@@ -409,11 +480,22 @@ ${body.resumeText.slice(0, 10000)}
       const text = response.text || '{}';
       const parsed = JSON.parse(cleanJsonString(text));
 
-      return NextResponse.json({
+      const res = NextResponse.json({
         success: true,
         extractedProfile: parsed,
         resumeHighlights: parsed.resumeHighlights || '',
       });
+      if (anonIdToSet) {
+        setAnonSessionCookie(res, {
+          anonId: anonIdToSet,
+          trialUsed: false,
+          sessionId: null,
+          evaluated: false,
+          attachedUserId: null,
+          issuedAt: Date.now(),
+        });
+      }
+      return res;
     }
 
     // 2. Pre-Interview Dossier Generation
@@ -640,10 +722,21 @@ Ensure all facts, policy rates, and bank leadership names are accurate as of ${t
       weaknessFocus,
     };
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       success: true,
       dossier,
     });
+    if (anonIdToSet) {
+      setAnonSessionCookie(res, {
+        anonId: anonIdToSet,
+        trialUsed: false,
+        sessionId: null,
+        evaluated: false,
+        attachedUserId: null,
+        issuedAt: Date.now(),
+      });
+    }
+    return res;
   } catch (error: unknown) {
     console.error('Error generating dossier:', error);
     const { status, body } = toSafeApiError(

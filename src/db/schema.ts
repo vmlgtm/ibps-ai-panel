@@ -100,6 +100,26 @@ export const interviewSessions = pgTable(
   ]
 );
 
+export const freeTrialClaims = pgTable(
+  'free_trial_claims',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    anonId: text('anon_id').notNull().unique(),
+    ipHash: text('ip_hash'),
+    deviceHash: text('device_hash'),
+    userId: text('user_id'),
+    sessionId: uuid('session_id'),
+    status: text('status').notNull().default('started'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('free_trial_claims_ip_hash_idx').on(table.ipHash),
+    index('free_trial_claims_device_hash_idx').on(table.deviceHash),
+    index('free_trial_claims_user_id_idx').on(table.userId),
+  ]
+);
+
 export type CandidateProfileRow = typeof candidateProfiles.$inferSelect;
 export type NewCandidateProfileRow = typeof candidateProfiles.$inferInsert;
 export type InterviewAttemptRow = typeof interviewAttempts.$inferSelect;
@@ -107,3 +127,5 @@ export type InterviewSessionRow = typeof interviewSessions.$inferSelect;
 export type NewInterviewSessionRow = typeof interviewSessions.$inferInsert;
 export type PaymentOrderRow = typeof paymentOrders.$inferSelect;
 export type NewPaymentOrderRow = typeof paymentOrders.$inferInsert;
+export type FreeTrialClaimRow = typeof freeTrialClaims.$inferSelect;
+export type NewFreeTrialClaimRow = typeof freeTrialClaims.$inferInsert;

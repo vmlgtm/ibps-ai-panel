@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, resolveApiKey, toSafeApiError } from '@/lib/gemini-server';
@@ -9,6 +10,13 @@ import {
 import { GoogleGenAI } from '@google/genai';
 import { auth } from '@/lib/auth/server';
 import { candidateProfiles, getDb, interviewSessions } from '@/db';
+import {
+  extractTrialHashes,
+  findExistingFreeTrialClaim,
+  readAnonSessionFromRequest,
+  recordFreeTrialClaim,
+  setAnonSessionCookie,
+} from '@/lib/anon-session';
 
 const DEFAULT_LIVE_MODEL = 'gemini-4-live';
 const PREFERRED_LIVE_MODELS = [
@@ -147,13 +155,6 @@ async function resolveModelsAndVoices(apiKey: string, cacheKey: string) {
 export async function POST(request: Request) {
   try {
     const { data: session } = await auth.getSession();
-    if (!session?.user) {
-      return NextResponse.json(
-        { error: 'Unauthorized. Please sign in to continue.' },
-        { status: 401 }
-      );
-    }
-
     const body = (await request.json().catch(() => ({}))) as TokenRequestBody;
     const drillSeat =
       typeof body.drillSeat === 'number' &&
@@ -163,8 +164,199 @@ export async function POST(request: Request) {
         : null;
     const isDrill = body.sessionMode === 'drill' || drillSeat !== null;
     const isPaidSeatRequired = isDrill && drillSeat !== null && drillSeat !== 1;
-
     const customKey = extractApiKeyFromRequest(request);
+    const { ipHash, deviceHash } = extractTrialHashes(request);
+    const anonCookie = readAnonSessionFromRequest(request);
+
+    // Anonymous free-trial flow (Seat 1 Chairman, up to 2 questions, no login required)
+    if (!session?.user) {
+      if (!isDrill || drillSeat !== 1) {
+        return NextResponse.json(
+          {
+            error:
+              'Free preview without sign-in is limited to 1 panelist (Chairman, Seat 1). Unlock all 4 panelists on Pricing or sign in.',
+            code: 'PAID_SEAT_REQUIRED',
+            requiredMode: isDrill ? 'drill' : 'full',
+          },
+          { status: 402 }
+        );
+      }
+
+      if (customKey) {
+        const apiKey = resolveApiKey(customKey);
+        const { liveModels, preferredLiveModel, voices } =
+          await resolveModelsAndVoices(apiKey, `custom:${apiKey}`);
+        const anonId = anonCookie?.anonId || crypto.randomUUID();
+        let byokSessionId: string | null = null;
+        try {
+          const db = getDb();
+          const [createdSession] = await db
+            .insert(interviewSessions)
+            .values({
+              userId: `anon:${anonId}`,
+              sessionMode: 'drill',
+              drillSeat: 1,
+              model: preferredLiveModel,
+              isByok: true,
+              status: 'started',
+            })
+            .returning({ id: interviewSessions.id });
+          byokSessionId = createdSession?.id ?? null;
+        } catch (sessionErr) {
+          console.warn('Best-effort anon BYOK session log insert failed:', sessionErr);
+        }
+
+        const res = NextResponse.json({
+          token: apiKey,
+          isEphemeral: false,
+          model: preferredLiveModel,
+          liveModels: liveModels.length > 0 ? liveModels : [DEFAULT_LIVE_MODEL],
+          voices,
+          expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+          freeScreening: true,
+          isFreeTrial: true,
+          maxQuestions: 2,
+          sessionId: byokSessionId,
+          sessionStartedAt: Date.now(),
+        });
+        setAnonSessionCookie(res, {
+          anonId,
+          trialUsed: true,
+          sessionId: byokSessionId,
+          evaluated: false,
+          attachedUserId: null,
+          issuedAt: Date.now(),
+        });
+        return res;
+      }
+
+      if (anonCookie?.trialUsed) {
+        return NextResponse.json(
+          {
+            error:
+              'You have already used your free mock interview with 1 panelist. Sign in with Google to view saved scorecards or unlock all 4 panelists (₹199).',
+            code: 'FREE_TRIAL_USED',
+            requiredMode: 'full',
+          },
+          { status: 402 }
+        );
+      }
+
+      try {
+        const existingClaim = await findExistingFreeTrialClaim({
+          anonId: anonCookie?.anonId,
+          ipHash,
+          deviceHash,
+        });
+        if (existingClaim) {
+          return NextResponse.json(
+            {
+              error:
+                'A free mock interview with 1 panelist has already been used from this device or network. Unlock all 4 panelists (₹199 Starter Pack) to continue.',
+              code: 'FREE_TRIAL_USED',
+              requiredMode: 'full',
+            },
+            { status: 402 }
+          );
+        }
+      } catch (claimErr) {
+        console.warn('Duplicate-trial claim check failed cleanly:', claimErr);
+      }
+
+      const apiKey = resolveApiKey(null);
+      const expireTime = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+      const newSessionExpireTime = new Date(
+        Date.now() + 15 * 60 * 1000
+      ).toISOString();
+
+      let ephemeralTokenName: string | undefined;
+      try {
+        const ephemeralClient = new GoogleGenAI({
+          apiKey,
+          httpOptions: { apiVersion: 'v1alpha' },
+        });
+        const authToken = await ephemeralClient.authTokens.create({
+          config: {
+            uses: 6,
+            expireTime,
+            newSessionExpireTime,
+          },
+        });
+        ephemeralTokenName = authToken?.name;
+        if (!ephemeralTokenName) {
+          throw new Error('Empty ephemeral token returned by Gemini API');
+        }
+      } catch (mintErr) {
+        console.error('Failed to mint anonymous ephemeral Gemini Live token:', mintErr);
+        return NextResponse.json(
+          {
+            error:
+              'Unable to mint a secure live session token right now. Please retry.',
+          },
+          { status: 502 }
+        );
+      }
+
+      const { liveModels, preferredLiveModel, voices } =
+        await resolveModelsAndVoices(apiKey, 'default');
+
+      const anonId = anonCookie?.anonId || crypto.randomUUID();
+      const db = getDb();
+      let sessionId: string | null = null;
+      try {
+        const [createdSession] = await db
+          .insert(interviewSessions)
+          .values({
+            userId: `anon:${anonId}`,
+            sessionMode: 'drill',
+            drillSeat: 1,
+            model: preferredLiveModel,
+            isByok: false,
+            status: 'started',
+          })
+          .returning({ id: interviewSessions.id });
+        sessionId = createdSession?.id ?? null;
+      } catch (sessionErr) {
+        console.warn('Best-effort anon session log insert failed:', sessionErr);
+      }
+
+      try {
+        await recordFreeTrialClaim({
+          anonId,
+          ipHash,
+          deviceHash,
+          sessionId,
+          status: 'started',
+        });
+      } catch (claimErr) {
+        console.warn('Best-effort anon trial claim insert failed:', claimErr);
+      }
+
+      const response = NextResponse.json({
+        token: ephemeralTokenName,
+        isEphemeral: true,
+        model: preferredLiveModel,
+        liveModels: liveModels.length > 0 ? liveModels : [DEFAULT_LIVE_MODEL],
+        voices,
+        expiresAt: expireTime,
+        freeScreening: true,
+        isFreeTrial: true,
+        maxQuestions: 2,
+        sessionId,
+        sessionStartedAt: Date.now(),
+      });
+
+      setAnonSessionCookie(response, {
+        anonId,
+        trialUsed: true,
+        sessionId,
+        evaluated: false,
+        attachedUserId: null,
+        issuedAt: Date.now(),
+      });
+
+      return response;
+    }
 
     // Bring-Your-Own-Key: skip credit deduction and return the user's own key directly
     if (customKey) {
@@ -218,6 +410,56 @@ export async function POST(request: Request) {
         fullMockCredits: 0,
       })
       .onConflictDoNothing({ target: candidateProfiles.userId });
+
+    // Enforce duplicate-trial protection across device/IP for unpaid accounts attempting a free drill
+    if (isDrill && drillSeat === 1) {
+      const [profileCheck] = await db
+        .select({
+          isPaid: candidateProfiles.isPaid,
+          fullMockCredits: candidateProfiles.fullMockCredits,
+        })
+        .from(candidateProfiles)
+        .where(eq(candidateProfiles.userId, userId))
+        .limit(1);
+
+      const userHasPaid = Boolean(
+        profileCheck?.isPaid || (profileCheck?.fullMockCredits ?? 0) > 0
+      );
+
+      if (!userHasPaid) {
+        if (anonCookie?.trialUsed && !anonCookie.attachedUserId) {
+          return NextResponse.json(
+            {
+              error:
+                'Your free mock interview with 1 panelist has already been used. Unlock all 4 panelists (₹199 Starter Pack) to continue.',
+              code: 'FREE_TRIAL_USED',
+              requiredMode: 'full',
+            },
+            { status: 402 }
+          );
+        }
+        try {
+          const existingClaim = await findExistingFreeTrialClaim({
+            ipHash,
+            deviceHash,
+            userId,
+          });
+          if (existingClaim) {
+            return NextResponse.json(
+              {
+                error:
+                  'A free mock interview with 1 panelist has already been used on this account, device, or network. Unlock all 4 panelists (₹199 Starter Pack) to continue.',
+                code: 'FREE_TRIAL_USED',
+                requiredMode: 'full',
+              },
+              { status: 402 }
+            );
+          }
+        } catch (claimErr) {
+          console.warn('Signed-in duplicate-trial claim check failed:', claimErr);
+        }
+      }
+    }
 
     const decrementedRows = isDrill
       ? await db
@@ -403,6 +645,21 @@ export async function POST(request: Request) {
       console.warn('Best-effort session log insert failed:', sessionErr);
     }
 
+    if (freeScreening) {
+      try {
+        await recordFreeTrialClaim({
+          anonId: `user:${userId}`,
+          ipHash,
+          deviceHash,
+          userId,
+          sessionId,
+          status: 'started',
+        });
+      } catch (claimErr) {
+        console.warn('Best-effort signed-in trial claim insert failed:', claimErr);
+      }
+    }
+
     return NextResponse.json({
       token: ephemeralTokenName,
       isEphemeral: true,
@@ -411,6 +668,8 @@ export async function POST(request: Request) {
       voices,
       expiresAt: expireTime,
       freeScreening,
+      isFreeTrial: freeScreening,
+      maxQuestions: freeScreening ? 2 : undefined,
       sessionId,
       sessionStartedAt: Date.now(),
       creditsRemaining: {

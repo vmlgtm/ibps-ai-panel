@@ -36,7 +36,13 @@ import {
 import { PanelistCard } from '@/components/PanelistCard';
 import { WebcamMirror } from '@/components/WebcamMirror';
 import { InAppBrowserBanner } from '@/components/InAppBrowserBanner';
-import { clearFreeDrillTracking, trackFreeDrillStart } from '@/lib/analytics';
+import { authClient } from '@/lib/auth/client';
+import { getOrCreateClientDeviceId } from '@/lib/device-id';
+import {
+  clearDrillTracking,
+  trackDrillComplete,
+  trackDrillStart,
+} from '@/lib/analytics';
 import {
   getActiveSessionItem,
   removeActiveSessionItem,
@@ -98,9 +104,16 @@ const DEFAULT_DOSSIER: PreInterviewDossier = {
 
 export default function BoardroomPage() {
   const router = useRouter();
+  const { data: session, isPending: sessionPending } = authClient.useSession();
 
   // Profile & Dossier State
-  const [profile, setProfile] = useState<CandidateProfile>(SAMPLE_PROFILES[0]);
+  const [profile, setProfile] = useState<CandidateProfile>(() => ({
+    ...SAMPLE_PROFILES[0],
+    name: 'Candidate',
+    drillSeat: 1,
+    isFreeTrial: true,
+    sessionMode: 'quick',
+  }));
   const [dossier, setDossier] = useState<PreInterviewDossier>(DEFAULT_DOSSIER);
 
   // Live Interview Board State
@@ -383,19 +396,46 @@ export default function BoardroomPage() {
     activeSeatRef.current = activeSeat;
   }, [activeSeat]);
 
-  // 1. Initialize from mobile-safe active session storage on mount
+  // 1. Initialize from mobile-safe active session storage and query params on mount
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
     try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const seatParam = searchParams.get('seat');
+      const modeParam = searchParams.get('mode');
+      const requestedFreeSeat = seatParam === '1' || modeParam === 'free';
+
       const storedProfile = getActiveSessionItem('ibps_candidate_profile');
       if (storedProfile) {
         const parsed: CandidateProfile = JSON.parse(storedProfile);
+        const resolved: CandidateProfile = requestedFreeSeat
+          ? {
+              ...parsed,
+              drillSeat: 1,
+              isFreeTrial: true,
+              sessionMode: 'quick',
+            }
+          : parsed;
         queueMicrotask(() => {
-          setProfile(parsed);
-          const initial = (parsed.drillSeat || 1) as PanelSeatId;
+          setProfile(resolved);
+          const initial = (resolved.drillSeat || 1) as PanelSeatId;
           setActiveSeat(initial);
           activeSeatRef.current = initial;
+        });
+      } else {
+        const defaultFreeProfile: CandidateProfile = {
+          ...SAMPLE_PROFILES[0],
+          name: 'Candidate',
+          drillSeat: 1,
+          isFreeTrial: true,
+          sessionMode: 'quick',
+        };
+        setActiveSessionItem('ibps_candidate_profile', JSON.stringify(defaultFreeProfile));
+        queueMicrotask(() => {
+          setProfile(defaultFreeProfile);
+          setActiveSeat(1);
+          activeSeatRef.current = 1;
         });
       }
       const storedDossier = getActiveSessionItem('ibps_dossier');
@@ -409,6 +449,26 @@ export default function BoardroomPage() {
       console.warn('Error reading session data:', err);
     }
   }, []);
+
+  // Clamp unauthenticated visitors to Seat 1 free-trial mode (up to 2 questions)
+  useEffect(() => {
+    if (sessionPending || session?.user) return;
+    queueMicrotask(() => {
+      setProfile((prev) => {
+        if (prev.drillSeat === 1 && prev.isFreeTrial) return prev;
+        const next: CandidateProfile = {
+          ...prev,
+          drillSeat: 1,
+          isFreeTrial: true,
+          sessionMode: 'quick',
+        };
+        setActiveSessionItem('ibps_candidate_profile', JSON.stringify(next));
+        return next;
+      });
+      setActiveSeat(1);
+      activeSeatRef.current = 1;
+    });
+  }, [sessionPending, session?.user]);
 
   // 2. Timer management
   useEffect(() => {
@@ -477,22 +537,35 @@ export default function BoardroomPage() {
             ''
           : '';
 
+      const deviceId = getOrCreateClientDeviceId();
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
       if (customKey) {
         headers['x-gemini-api-key'] = customKey;
       }
+      if (deviceId) {
+        headers['x-device-id'] = deviceId;
+      }
 
       setErrorMessage(null);
       setErrorCode(null);
+
+      const requestProfile = !session?.user
+        ? {
+            ...profile,
+            drillSeat: 1 as PanelSeatId,
+            isFreeTrial: true,
+            sessionMode: 'quick' as const,
+          }
+        : profile;
 
       const res = await fetch('/api/token', {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          sessionMode: profile.drillSeat ? 'drill' : 'full',
-          drillSeat: profile.drillSeat ?? null,
+          sessionMode: requestProfile.drillSeat ? 'drill' : 'full',
+          drillSeat: requestProfile.drillSeat ?? null,
         }),
       });
 
@@ -500,6 +573,7 @@ export default function BoardroomPage() {
       let discoveredModel: string | undefined = undefined;
       let discoveredVoices: PanelistVoiceMap | undefined = undefined;
       let freeScreening = false;
+      let isFreeTrial = Boolean(requestProfile.isFreeTrial);
 
       if (res.ok) {
         const tokenData = await res.json();
@@ -507,6 +581,7 @@ export default function BoardroomPage() {
         discoveredModel = tokenData.model;
         discoveredVoices = tokenData.voices;
         freeScreening = tokenData.freeScreening === true;
+        isFreeTrial = Boolean(tokenData.isFreeTrial || tokenData.freeScreening || !session?.user);
         if (typeof tokenData.sessionId === 'string' && tokenData.sessionId) {
           sessionIdRef.current = tokenData.sessionId;
           const startedAtMs =
@@ -541,6 +616,19 @@ export default function BoardroomPage() {
         }
       }
 
+      const effectiveProfile: CandidateProfile = isFreeTrial
+        ? {
+            ...requestProfile,
+            drillSeat: (requestProfile.drillSeat || 1) as PanelSeatId,
+            isFreeTrial: true,
+          }
+        : requestProfile;
+      if (isFreeTrial !== Boolean(profile.isFreeTrial) || effectiveProfile.drillSeat !== profile.drillSeat) {
+        setProfile(effectiveProfile);
+        profileRef.current = effectiveProfile;
+        setActiveSessionItem('ibps_candidate_profile', JSON.stringify(effectiveProfile));
+      }
+
       const ctrl = new PanelBoardLiveController({
         apiKey: token,
         model: discoveredModel,
@@ -548,9 +636,9 @@ export default function BoardroomPage() {
         micInputMode,
         micDeviceId: selectedMicId || undefined,
         audioContext: unlockedAudioCtx ?? undefined,
-        profile,
+        profile: effectiveProfile,
         dossier,
-        initialSeat: (profile.drillSeat || 1) as PanelSeatId,
+        initialSeat: (effectiveProfile.drillSeat || 1) as PanelSeatId,
         callbacks: {
           onStatusChange: (newStatus) => {
             setStatus(newStatus);
@@ -677,10 +765,10 @@ export default function BoardroomPage() {
       controllerRef.current = ctrl;
       setController(ctrl);
       await ctrl.start();
-      if (freeScreening) {
-        trackFreeDrillStart();
+      if (effectiveProfile.drillSeat || freeScreening) {
+        trackDrillStart(effectiveProfile.drillSeat ?? 1, isFreeTrial);
       } else {
-        clearFreeDrillTracking();
+        clearDrillTracking();
       }
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
@@ -752,6 +840,12 @@ export default function BoardroomPage() {
     } else {
       // Hand off sessionId to /report -> /api/evaluate, and prevent pagehide from marking it abandoned
       sessionIdRef.current = null;
+      if (profileRef.current.drillSeat || profileRef.current.isFreeTrial) {
+        trackDrillComplete(
+          profileRef.current.drillSeat ?? 1,
+          Boolean(profileRef.current.isFreeTrial)
+        );
+      }
     }
 
     if (typeof window !== 'undefined') {
@@ -1214,13 +1308,25 @@ export default function BoardroomPage() {
           <div className="flex items-center gap-2 flex-wrap">
             <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
             <span>{errorMessage}</span>
-            {errorCode === 'INSUFFICIENT_CREDITS' && (
-              <Link
-                href="/pricing"
-                className="font-semibold underline underline-offset-2 text-[#9F1239] hover:text-[#881337]"
-              >
-                View Pricing &rarr;
-              </Link>
+            {(errorCode === 'INSUFFICIENT_CREDITS' ||
+              errorCode === 'FREE_TRIAL_USED' ||
+              errorCode === 'PAID_SEAT_REQUIRED') && (
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <Link
+                  href="/pricing"
+                  className="font-semibold underline underline-offset-2 text-[#9F1239] hover:text-[#881337]"
+                >
+                  Unlock all 4 panelists (₹199) &rarr;
+                </Link>
+                {!session?.user && (
+                  <Link
+                    href="/auth/sign-in?redirectTo=/room"
+                    className="font-semibold underline underline-offset-2 text-[#4F46E5] hover:text-[#3730A3]"
+                  >
+                    Sign in with Google
+                  </Link>
+                )}
+              </div>
             )}
           </div>
           <button
@@ -1594,6 +1700,34 @@ export default function BoardroomPage() {
           {status === 'idle' && (
             <div className="mt-2 lg:mt-3 shrink-0 rounded-2xl border border-[#E4E4E7] bg-white px-3 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-xs shadow-2xs">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
+                {!session?.user && (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] text-[11px] font-medium text-[#3730A3] shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#4F46E5]" />
+                    <span>Free mock · 1 panelist · Up to 2 questions</span>
+                  </div>
+                )}
+
+                {!session?.user && (
+                  <input
+                    type="text"
+                    aria-label="Your name (optional)"
+                    value={profile.name === 'Candidate' ? '' : profile.name}
+                    onChange={(e) => {
+                      const nextName = e.target.value;
+                      setProfile((prev) => {
+                        const updated = {
+                          ...prev,
+                          name: nextName.trim() ? nextName : 'Candidate',
+                        };
+                        setActiveSessionItem('ibps_candidate_profile', JSON.stringify(updated));
+                        return updated;
+                      });
+                    }}
+                    placeholder="Your name (optional)"
+                    className="w-36 sm:w-40 px-2.5 py-1.5 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] text-base sm:text-xs text-[#18181B] placeholder:text-[#A1A1AA] focus:outline-none focus:border-[#4F46E5]"
+                  />
+                )}
+
                 <button
                   type="button"
                   onClick={toggleMicTest}

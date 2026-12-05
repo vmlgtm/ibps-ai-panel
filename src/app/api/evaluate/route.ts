@@ -2,7 +2,14 @@ import { NextResponse } from 'next/server';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { extractApiKeyFromRequest, getGeminiClient, toSafeApiError } from '@/lib/gemini-server';
 import { auth } from '@/lib/auth/server';
-import { candidateProfiles, getDb, interviewAttempts, interviewSessions } from '@/db';
+import {
+  candidateProfiles,
+  freeTrialClaims,
+  getDb,
+  interviewAttempts,
+  interviewSessions,
+} from '@/db';
+import { ensureFreeTrialClaimsTable } from '@/lib/anon-session';
 import {
   CandidateProfile,
   DeliveryMetrics,
@@ -684,6 +691,24 @@ The JSON must adhere to this exact schema:
               eq(interviewSessions.userId, session.user.id)
             )
           );
+      }
+
+      try {
+        await ensureFreeTrialClaimsTable();
+        await db
+          .update(freeTrialClaims)
+          .set({
+            status: 'evaluated',
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(freeTrialClaims.userId, session.user.id),
+              eq(freeTrialClaims.status, 'attached')
+            )
+          );
+      } catch (claimErr) {
+        console.warn('Best-effort trial claim evaluated update failed:', claimErr);
       }
     } catch (persistError) {
       console.warn('Best-effort interview attempt persistence failed:', persistError);

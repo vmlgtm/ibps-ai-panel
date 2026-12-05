@@ -23,7 +23,7 @@ export function SiteFooter() {
               Merit Calculator
             </Link>
             <Link
-              href="/guides/ibps-sbi-po-interview-questions-answers"
+              href="/guides"
               className="text-[#52525B] hover:text-[#18181B] font-medium transition-colors"
             >
               Guides

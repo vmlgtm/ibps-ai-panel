@@ -139,19 +139,10 @@ export default function IbpsSbiPoInterviewGuidePage() {
             <p>
               Neither IBPS nor SBI publishes a question list, and panels differ. What we can do is
               group the questions candidates keep reporting into six categories and show you how an
-              honest answer sounds. The categories below come from candidate-reported interview
-              experiences, such as the compilation on{' '}
-              <a
-                href="https://www.oliveboard.in/blog/ibps-po-interview-experience/"
-                target="_blank"
-                rel="noopener noreferrer"
-                className={externalLinkClass}
-              >
-                Oliveboard
-              </a>
-              , and from the topics in official RBI releases. The model answers are written as
-              examples. Use the structure, not the exact words. Replace anything in [square
-              brackets] with your own details.
+              honest answer sounds. The categories below come from interview experiences that
+              candidates have shared publicly, and from the topics in official RBI releases. The
+              model answers are written as examples. Use the structure, not the exact words. Replace
+              anything in [square brackets] with your own details.
             </p>
           </section>
 
@@ -770,23 +761,30 @@ export default function IbpsSbiPoInterviewGuidePage() {
               </li>
               <li>
                 <strong className="text-[#18181B]">Bring the right documents.</strong> Follow your
-                call letter. The official lists are in the{' '}
+                call letter. The official lists are summarised in{' '}
+                <Link
+                  href="/guides/ibps-sbi-po-interview-format-weightage-documents"
+                  className={externalLinkClass}
+                >
+                  IBPS &amp; SBI PO interview format, marks and documents
+                </Link>
+                , and in the{' '}
                 <a
                   href="https://www.ibps.in/wp-content/uploads/Detailed-Notification_CRP-PO-XVI_Final_V1_30.06.2026.pdf"
                   target="_blank"
                   rel="noopener noreferrer"
                   className={externalLinkClass}
                 >
-                  IBPS CRP-PO/MT-XVI notification
+                  IBPS notification
                 </a>{' '}
-                and the{' '}
+                and{' '}
                 <a
                   href="https://sbi.bank.in/csfile/18062026_1_Detailed_Adv.2026.pdf"
                   target="_blank"
                   rel="noopener noreferrer"
                   className={externalLinkClass}
                 >
-                  SBI PO advertisement
+                  SBI advertisement
                 </a>
                 .
               </li>

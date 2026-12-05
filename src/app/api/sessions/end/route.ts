@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { and, eq } from 'drizzle-orm';
 import { auth } from '@/lib/auth/server';
 import { getDb, interviewSessions } from '@/db';
+import { readAnonSessionFromRequest } from '@/lib/anon-session';
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -18,7 +19,9 @@ interface EndSessionBody {
 export async function POST(request: Request) {
   try {
     const { data: session } = await auth.getSession();
-    if (!session?.user) {
+    const anonCookie = !session?.user ? readAnonSessionFromRequest(request) : null;
+    const ownerUserId = session?.user?.id || (anonCookie ? `anon:${anonCookie.anonId}` : null);
+    if (!ownerUserId) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -60,7 +63,7 @@ export async function POST(request: Request) {
       .where(
         and(
           eq(interviewSessions.id, sessionId),
-          eq(interviewSessions.userId, session.user.id),
+          eq(interviewSessions.userId, ownerUserId),
           eq(interviewSessions.status, 'started')
         )
       );

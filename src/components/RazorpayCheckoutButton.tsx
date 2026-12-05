@@ -417,22 +417,27 @@ export function RazorpayCheckoutButton({
   packId,
   label,
   popular = false,
+  redirectAfterAuth,
+  className,
 }: {
   packId: 'starter' | 'board-pass';
   label: string;
   popular?: boolean;
+  redirectAfterAuth?: string;
+  className?: string;
 }) {
   const router = useRouter();
   const { data: session } = authClient.useSession();
   const { refreshAccount } = useAccount();
   const [status, setStatus] = useState<'idle' | 'creating' | 'verifying'>('idle');
   const [error, setError] = useState<string | null>(null);
+  const authRedirectTarget = redirectAfterAuth || `/pricing?checkout=${packId}`;
 
   const handleCheckout = async () => {
     setError(null);
 
     if (!session?.user) {
-      router.push(`/auth/sign-in?redirectTo=${encodeURIComponent(`/pricing?checkout=${packId}`)}`);
+      router.push(`/auth/sign-in?redirectTo=${encodeURIComponent(authRedirectTarget)}`);
       return;
     }
 
@@ -449,7 +454,7 @@ export function RazorpayCheckoutButton({
 
       if (orderRes.status === 401) {
         router.push(
-          `/auth/sign-in?redirectTo=${encodeURIComponent(`/pricing?checkout=${packId}`)}`
+          `/auth/sign-in?redirectTo=${encodeURIComponent(authRedirectTarget)}`
         );
         setStatus('idle');
         return;
@@ -597,11 +602,14 @@ export function RazorpayCheckoutButton({
         type="button"
         onClick={handleCheckout}
         disabled={busy}
-        className={`w-full min-h-11 py-3 sm:py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-          popular
-            ? 'bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_2px_0_#000] active:translate-y-0.5'
-            : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'
-        }`}
+        className={
+          className ||
+          `w-full min-h-11 py-3 sm:py-2.5 px-4 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+            popular
+              ? 'bg-[#18181B] hover:bg-[#27272A] text-white shadow-[0_2px_0_#000] active:translate-y-0.5'
+              : 'bg-[#F4F4F5] hover:bg-[#E4E4E7] text-[#18181B]'
+          }`
+        }
       >
         {busy ? (
           <>

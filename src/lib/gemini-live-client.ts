@@ -2471,14 +2471,19 @@ export class PanelBoardLiveController {
 
     const answersCount = this.getCandidateAnswersCountForActiveSeat();
     const quota = this.getQuestionQuota();
+    const shouldForceFreeTrialComplete =
+      Boolean(this.profile.isFreeTrial) &&
+      answersCount >= quota &&
+      lastNonSystemBeforePanelist?.speaker === 'candidate';
     if (
       answersCount >= quota &&
       lastNonSystemBeforePanelist?.speaker === 'candidate' &&
       this.pendingHandoffSeat === null &&
       this.pendingInterviewComplete === null &&
-      completedPanelistText.length > 0 &&
-      !this.isFillerOnlyTurn(completedPanelistText) &&
-      !asksCandidateQuestion(completedPanelistText)
+      (shouldForceFreeTrialComplete ||
+        (completedPanelistText.length > 0 &&
+          !this.isFillerOnlyTurn(completedPanelistText) &&
+          !asksCandidateQuestion(completedPanelistText)))
     ) {
       const isFinalSeat = this.activeSeat >= 4 || Boolean(this.profile.drillSeat);
       if (!isFinalSeat) {

@@ -85,6 +85,9 @@ export const PANELISTS_BY_SEAT: Record<PanelSeatId, PanelistConfig> = {
 };
 
 export function getQuestionQuotaForProfile(profile: CandidateProfile): number {
+  if (profile.isFreeTrial) {
+    return 2;
+  }
   if (profile.drillSeat) {
     return profile.sessionMode === 'quick' ? 3 : 4;
   }

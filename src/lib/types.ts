@@ -35,6 +35,7 @@ export interface CandidateProfile {
   includeCurrentAffairs?: boolean;
   boardTemperament?: 'standard' | 'stress';
   drillSeat?: PanelSeatId | null;
+  isFreeTrial?: boolean;
 }
 
 export const EMPTY_CANDIDATE_PROFILE: CandidateProfile = {

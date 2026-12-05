@@ -2,13 +2,15 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth/server';
 
-const PROTECTED_PREFIXES = ['/room', '/report', '/account'] as const;
+const PROTECTED_PREFIXES = ['/account'] as const;
 const OAUTH_VERIFIER_PARAM = 'neon_auth_session_verifier';
 
 const authProxy = auth.middleware({
   loginUrl: '/auth/sign-in',
   publicRoutes: [
     '/',
+    '/room',
+    '/report',
     '/pricing',
     '/pricing/opengraph-image',
     '/calculator',
@@ -26,6 +28,7 @@ const authProxy = auth.middleware({
     '/icons',
     '/api/health',
     '/api/account',
+    '/api/anon/attach',
     '/api/token',
     '/api/sessions/end',
     '/api/dossier',

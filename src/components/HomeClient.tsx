@@ -12,6 +12,7 @@ import {
   useAccount,
 } from '@/components/AccountProvider';
 import { authClient } from '@/lib/auth/client';
+import { getOrCreateClientDeviceId } from '@/lib/device-id';
 import {
   getActiveSessionItem,
   removeActiveSessionItem,
@@ -341,9 +342,13 @@ export function HomeClient({ pricingSection }: { pricingSection?: React.ReactNod
       setResumeParseSuccess(false);
 
       const customKey = localStorage.getItem('ibps_gemini_api_key');
+      const deviceId = getOrCreateClientDeviceId();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (customKey) {
         headers['x-gemini-api-key'] = customKey;
+      }
+      if (deviceId) {
+        headers['x-device-id'] = deviceId;
       }
 
       const res = await fetch('/api/dossier', {
@@ -407,20 +412,29 @@ export function HomeClient({ pricingSection }: { pricingSection?: React.ReactNod
       setIsPreparing(true);
       setPreparationStep('Saving candidate profile...');
 
+      const effectiveProfile: CandidateProfile =
+        !session?.user && profile.drillSeat === 1
+          ? { ...profile, isFreeTrial: true, sessionMode: 'quick' }
+          : profile;
+
       removeActiveSessionItem('ibps_evaluation_report');
       removeActiveSessionItem('ibps_transcript');
       removeActiveSessionItem('ibps_webcam_snapshots');
-      setActiveSessionItem('ibps_candidate_profile', JSON.stringify(profile));
+      setActiveSessionItem('ibps_candidate_profile', JSON.stringify(effectiveProfile));
       if (session?.user) {
-        void syncProfileToAccount(profile);
+        void syncProfileToAccount(effectiveProfile);
       }
 
       setPreparationStep('Panelists reviewing profile & generating dossier...');
 
       const customKey = localStorage.getItem('ibps_gemini_api_key');
+      const deviceId = getOrCreateClientDeviceId();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (customKey) {
         headers['x-gemini-api-key'] = customKey;
+      }
+      if (deviceId) {
+        headers['x-device-id'] = deviceId;
       }
 
       const res = await fetch('/api/dossier', {
@@ -428,7 +442,7 @@ export function HomeClient({ pricingSection }: { pricingSection?: React.ReactNod
         headers,
         body: JSON.stringify({
           action: 'generate_dossier',
-          profile,
+          profile: effectiveProfile,
           pastQuestions: questionHistory.pastQuestions,
           roundNumber: questionHistory.roundCount,
           weaknessFocus: weaknessProfile.summaryLines,
@@ -647,7 +661,11 @@ export function HomeClient({ pricingSection }: { pricingSection?: React.ReactNod
                         {p.shortName}
                       </div>
                       <div className="text-[11px] font-semibold" style={{ color: p.accentColor }}>
-                        {isSelected ? '1-on-1 Drill' : p.shortRole}
+                        {isSelected
+                          ? '1-on-1 Drill'
+                          : p.seat === 1 && !session?.user
+                            ? `${p.shortRole} · Free`
+                            : p.shortRole}
                       </div>
                     </div>
                   </button>
@@ -1357,20 +1375,34 @@ export function HomeClient({ pricingSection }: { pricingSection?: React.ReactNod
                   <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" strokeWidth={1.75} />
                   <span>{errorMessage}</span>
                 </div>
-                {(errorCode === 'INSUFFICIENT_CREDITS' || errorCode === 'PAID_SEAT_REQUIRED') && (
-                  <div className="flex items-center gap-2 shrink-0">
-                    {profile.drillSeat !== 1 && (
+                {(errorCode === 'INSUFFICIENT_CREDITS' ||
+                  errorCode === 'PAID_SEAT_REQUIRED' ||
+                  errorCode === 'FREE_TRIAL_USED') && (
+                  <div className="flex items-center flex-wrap gap-2 shrink-0">
+                    {errorCode !== 'FREE_TRIAL_USED' && profile.drillSeat !== 1 && (
                       <button
                         type="button"
                         onClick={() => {
-                          setProfile((prev) => ({ ...prev, drillSeat: 1 }));
+                          setProfile((prev) => ({
+                            ...prev,
+                            drillSeat: 1,
+                            isFreeTrial: !session?.user,
+                          }));
                           setErrorMessage(null);
                           setErrorCode(null);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-white border border-[#FECDD3] font-semibold text-[#9F1239] hover:bg-[#FFE4E6] transition cursor-pointer"
                       >
-                        Switch to Seat 1 Free Drill
+                        Try 1-Panelist Free Mock
                       </button>
+                    )}
+                    {!session?.user && (
+                      <Link
+                        href="/auth/sign-in?redirectTo=/"
+                        className="px-2.5 py-1 rounded-lg bg-white border border-[#C7D2FE] font-semibold text-[#4F46E5] hover:bg-[#EEF2FF] transition"
+                      >
+                        Sign in
+                      </Link>
                     )}
                     <Link
                       href="/pricing"

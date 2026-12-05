@@ -71,11 +71,11 @@ export interface BankingFactSheet {
 export const RBI_BANKING_FACTSHEET: BankingFactSheet = {
   updatedYear: '2026',
   monetaryPolicyRates: {
-    repoRate: '6.50%',
-    standingDepositFacilityRate: '6.25%',
-    marginalStandingFacilityRate: '6.75%',
-    bankRate: '6.75%',
-    cashReserveRatio: '4.50%',
+    repoRate: '6.00%',
+    standingDepositFacilityRate: '5.75%',
+    marginalStandingFacilityRate: '6.25%',
+    bankRate: '6.25%',
+    cashReserveRatio: '3.00%',
     statutoryLiquidityRatio: '18.00%',
     reverseRepoRate: '3.35%',
   },
@@ -260,20 +260,25 @@ export const SAMPLE_PROFILES: CandidateProfile[] = [
 ];
 
 export const DEFAULT_LIVE_RBI_RATES: LiveRbiRates = {
-  asOf: '2026 Static Reference',
+  asOf: 'December 2026 MPC',
   repoRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.repoRate,
   sdfRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.standingDepositFacilityRate,
   msfRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.marginalStandingFacilityRate,
   bankRate: RBI_BANKING_FACTSHEET.monetaryPolicyRates.bankRate,
   crr: RBI_BANKING_FACTSHEET.monetaryPolicyRates.cashReserveRatio,
   slr: RBI_BANKING_FACTSHEET.monetaryPolicyRates.statutoryLiquidityRatio,
+  mpcStance: 'Calibrated tightening',
 };
+
+export const LATEST_MPC_DECISION_NOTE =
+  '64th MPC (2–4 Dec 2026): Hiked Repo by 50 bps from 5.50% to 6.00% (5–1 vote, one member preferring 25 bps); SDF 5.75%, MSF & Bank Rate 6.25%, stance retained at "calibrated tightening".';
 
 export function formatRbiQuickRef(rates?: LiveRbiRates): string {
   const r = rates || DEFAULT_LIVE_RBI_RATES;
   const stancePart = r.mpcStance ? ` | Stance: ${r.mpcStance}` : '';
   return `
 - Monetary Policy Rates (${r.asOf}): Repo Rate: ${r.repoRate} | SDF: ${r.sdfRate} | MSF: ${r.msfRate} | Bank Rate: ${r.bankRate} | CRR: ${r.crr} | SLR: ${r.slr}${stancePart}.
+- Latest MPC Decision: ${LATEST_MPC_DECISION_NOTE}
 - Priority Sector Lending (PSL): 40% of ANBC for commercial banks. Agriculture: 18% (SMF sub-target 10%), Micro Enterprises: 7.5%, Weaker Sections: 12%.
 - NPA Norms: 90 days overdue. SMA stages: SMA-0 (1-30 days), SMA-1 (31-60 days), SMA-2 (61-90 days). Asset classes: Sub-standard (<=12 mos, 15% prov), Doubtful D1 (25% prov), D2 (40% prov), D3 (100% prov), Loss Asset (100% prov).
 - Key Recovery Laws: SARFAESI Act 2002 (collateral seizure without court for > ₹1L), IBC 2016 (NCLT corporate insolvency 180+90d), DRT (>= ₹20L), Lok Adalats (<= ₹20L), NARCL (Bad Bank with govt guarantee).
@@ -285,7 +290,8 @@ export function formatRbiQuickRef(rates?: LiveRbiRates): string {
 
 
 export const RBI_FACTSHEET_SUMMARY = `
-- Monetary Policy Rates (2026): Repo Rate: 6.50% | SDF: 6.25% | MSF & Bank Rate: 6.75% | CRR: 4.50% | SLR: 18.00% | Reverse Repo: 3.35%.
+- Monetary Policy Rates (Dec 2026 MPC): Repo Rate: 6.00% | SDF: 5.75% | MSF & Bank Rate: 6.25% | CRR: 3.00% | SLR: 18.00% | Reverse Repo: 3.35% | Stance: Calibrated tightening.
+- Latest MPC Decision: ${LATEST_MPC_DECISION_NOTE}
 - Priority Sector Lending (PSL): 40% of ANBC for commercial banks. Agriculture: 18% (SMF sub-target 10%), Micro Enterprises: 7.5%, Weaker Sections: 12%.
 - NPA Norms: 90 days overdue. SMA stages: SMA-0 (1-30 days), SMA-1 (31-60 days), SMA-2 (61-90 days). Asset classes: Sub-standard (<=12 mos, 15% prov), Doubtful D1 (25% prov), D2 (40% prov), D3 (100% prov), Loss Asset (100% prov).
 - Key Recovery Laws: SARFAESI Act 2002 (collateral seizure without court for > ₹1L), IBC 2016 (NCLT corporate insolvency 180+90d), DRT (>= ₹20L), Lok Adalats (<= ₹20L), NARCL (Bad Bank with govt guarantee).
@@ -295,16 +301,18 @@ export const RBI_FACTSHEET_SUMMARY = `
 `.trim();
 
 export const RBI_FACTSHEET_TEXT = `
-OFFICIAL RESERVE BANK OF INDIA & INDIAN BANKING FACT SHEET (CURRENT - 2026):
+OFFICIAL RESERVE BANK OF INDIA & INDIAN BANKING FACT SHEET (CURRENT - DEC 2026 MPC):
 
 1. MONETARY POLICY & BENCHMARK POLICY RATES:
-- Policy Repo Rate: 6.50% (Liquidity Adjustment Facility repo rate at which RBI lends short-term to commercial banks against government securities).
-- Standing Deposit Facility (SDF) Rate: 6.25% (Collateral-free liquidity absorption tool at floor of LAF corridor).
-- Marginal Standing Facility (MSF) Rate: 6.75% (Penal rate for overnight borrowing above repo quota against approved SLA securities).
-- Bank Rate: 6.75% (Long-term rediscounting/lending rate aligned with MSF).
-- Cash Reserve Ratio (CRR): 4.50% of Net Demand and Time Liabilities (NDTL) kept as liquid cash with RBI without interest.
+- Policy Repo Rate: 6.00% (Liquidity Adjustment Facility repo rate at which RBI lends short-term to commercial banks against government securities; hiked 50 bps from 5.50% on 4 Dec 2026).
+- Standing Deposit Facility (SDF) Rate: 5.75% (Collateral-free liquidity absorption tool at floor of LAF corridor).
+- Marginal Standing Facility (MSF) Rate: 6.25% (Penal rate for overnight borrowing above repo quota against approved SLA securities).
+- Bank Rate: 6.25% (Long-term rediscounting/lending rate aligned with MSF).
+- Cash Reserve Ratio (CRR): 3.00% of Net Demand and Time Liabilities (NDTL) kept as liquid cash with RBI without interest.
 - Statutory Liquidity Ratio (SLR): 18.00% of NDTL maintained in safe approved liquid assets like Central/State G-Secs, T-Bills, Gold.
 - Fixed Reverse Repo Rate: 3.35%.
+- MPC Stance: Calibrated tightening.
+- Latest MPC Decision: ${LATEST_MPC_DECISION_NOTE}
 
 2. PRIORITY SECTOR LENDING (PSL) NORMS:
 - Total PSL Target: 40% of Adjusted Net Bank Credit (ANBC) or Off-Balance Sheet Exposure (OBE), whichever is higher, for Domestic Scheduled Commercial Banks.

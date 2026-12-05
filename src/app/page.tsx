@@ -1779,10 +1779,13 @@ export default function HomePage() {
 
               <div className="p-3.5 rounded-xl bg-[#FAFAFA] border border-[#E4E4E7] space-y-1">
                 <span className="text-xs font-semibold text-[#18181B] block">
-                  Monetary Policy Rates (2026 LAF Corridor)
+                  Monetary Policy Rates (Dec 2026 MPC · LAF Corridor)
                 </span>
                 <p className="font-mono text-[#52525B] text-[11px] tabular-nums">
-                  Repo: 6.50% · SDF: 6.25% · MSF: 6.75% · Bank Rate: 6.75% · CRR: 4.50% · SLR: 18.00%
+                  Repo: 6.00% · SDF: 5.75% · MSF: 6.25% · Bank Rate: 6.25% · CRR: 3.00% · SLR: 18.00% · Stance: Calibrated tightening
+                </p>
+                <p className="text-[11px] text-[#52525B]">
+                  64th MPC (2–4 Dec 2026): 50 bps hike from 5.50% to 6.00% (5–1 vote, one member preferring 25 bps).
                 </p>
               </div>
 

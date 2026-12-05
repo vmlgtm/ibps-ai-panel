@@ -89,7 +89,7 @@ const DEFAULT_DOSSIER: PreInterviewDossier = {
     'With core banking and digital payments scaling, how will you bridge customer security with service?',
   ],
   currentBankingTopics: [
-    'RBI 2026 Monetary Policy: Repo rate at 6.50% & SDF 6.25%',
+    'RBI 64th MPC (2–4 Dec 2026): Repo hiked 50 bps from 5.50% to 6.00% (5–1 vote, one member preferring 25 bps); SDF 5.75%, MSF/Bank Rate 6.25%, stance "calibrated tightening"',
     'Priority Sector Lending (PSL) sub-targets for small & marginal farmers',
     'Asset quality management: SMA-0/1/2 triggers and SARFAESI 2002 recovery',
   ],
